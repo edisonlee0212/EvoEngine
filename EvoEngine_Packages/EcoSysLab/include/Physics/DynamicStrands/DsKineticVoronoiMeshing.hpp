@@ -86,10 +86,10 @@ class DsKineticVoronoiMeshing : public DsMeshing {
     /// When true, rebuild physics segment pairs from meshlet adjacency after meshing.
     /// @c pair_handles[0]/[1] are reserved for same-strand below/above neighbors.
     bool recompute_segment_pairs = false;
-    /// When true, skip loading a cached meshing buffer and overwrite it after computing.
+    /// When true, treat the cache as a miss: ignore force-load and any cached .bin, remesh, overwrite.
     bool override_meshing_buffer = false;
     /// When non-empty, load this MeshBuffers .bin regardless of the recomputed input hash.
-    /// The hash is still computed and compared (log only); text StrandTree precision may drift.
+    /// Ignored when @ref override_meshing_buffer is set. Hash is still compared (log only) when loading.
     std::filesystem::path force_load_meshing_buffer_bin;
     /// Expected hash for comparison logs when force-loading (often the force-load stem).
     std::string force_load_expected_hash;

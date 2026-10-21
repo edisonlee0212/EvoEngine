@@ -4739,12 +4739,14 @@ void DsKineticVoronoiMeshing::WriteMeshingFailureStatistics(const std::string& f
   std::string experiment_tag = meshing_settings.meshing_statistics_experiment_name;
   if (experiment_tag.empty()) {
     experiment_tag = "Unknown";
-    if (const auto scene = ApplicationContext::Get().GetActiveScene()) {
-      if (const auto* demo_owners = scene->UnsafeGetPrivateComponentOwnersList<DynamicStrandsDemo>()) {
-        for (const Entity& entity : *demo_owners) {
-          if (const auto demo = scene->GetOrSetPrivateComponent<DynamicStrandsDemo>(entity).lock()) {
-            experiment_tag = DynamicStrandsDemo::DemoTypeExportFolderName(demo->demo_type);
-            break;
+    if (const auto* application = ApplicationContext::TryGet()) {
+      if (const auto scene = application->GetActiveScene()) {
+        if (const auto* demo_owners = scene->UnsafeGetPrivateComponentOwnersList<DynamicStrandsDemo>()) {
+          for (const Entity& entity : *demo_owners) {
+            if (const auto demo = scene->GetOrSetPrivateComponent<DynamicStrandsDemo>(entity).lock()) {
+              experiment_tag = DynamicStrandsDemo::DemoTypeExportFolderName(demo->demo_type);
+              break;
+            }
           }
         }
       }
@@ -4859,8 +4861,9 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
   }
 
   const auto restore_previous_meshing_state = [&]() {
-    strand_tree = previous_strand_tree;
+    // TreeMesher holds a StrandTree&. Destroy the mesher before replacing the tree it references.
     tree_mesher_ = previous_tree_mesher;
+    strand_tree = previous_strand_tree;
     segment_meshlet_vertices = previous_vertices;
     segment_meshlet_triangles = previous_triangles;
     segment_meshlet_vertex_metadata = previous_vertex_metadata;
@@ -4937,22 +4940,11 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
     std::filesystem::path bin_path = buffer_dir / (input_hash + ".bin");
     std::filesystem::path yml_path = buffer_dir / (input_hash + ".yml");
 
+    const bool override_buffer = meshing_settings.override_meshing_buffer;
     const std::filesystem::path force_bin = meshing_settings.force_load_meshing_buffer_bin;
     const std::string expected_hash = meshing_settings.force_load_expected_hash.empty()
                                           ? (force_bin.empty() ? std::string{} : force_bin.stem().string())
                                           : meshing_settings.force_load_expected_hash;
-    if (!force_bin.empty()) {
-      if (expected_hash.empty() || expected_hash == input_hash) {
-        EVOENGINE_LOG("Force-load MeshBuffers: recomputed hash " << input_hash << " matches expected"
-                                                                 << (expected_hash.empty() ? "" : (" " + expected_hash))
-                                                                 << ".");
-      } else {
-        EVOENGINE_WARNING("Force-load MeshBuffers: recomputed hash " << input_hash << " differs from expected "
-                                                                     << expected_hash
-                                                                     << " (subdivision text precision / growth drift). "
-                                                                        "Loading stored buffer anyway.");
-      }
-    }
     // One-shot force-load flags (cleared so subsequent remeshes use normal cache lookup).
     meshing_settings.force_load_meshing_buffer_bin.clear();
     meshing_settings.force_load_expected_hash.clear();
@@ -5034,7 +5026,25 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
       return true;
     };
 
-    if (!force_bin.empty() && std::filesystem::exists(force_bin)) {
+    if (override_buffer) {
+      if (!force_bin.empty()) {
+        EVOENGINE_LOG("Meshing buffer override enabled; ignoring force-load " << force_bin.string()
+                                                                              << " and remeshing for hash "
+                                                                              << input_hash << ".");
+      } else {
+        EVOENGINE_LOG("Meshing buffer override enabled; remeshing for hash " << input_hash << ".");
+      }
+    } else if (!force_bin.empty() && std::filesystem::exists(force_bin)) {
+      if (expected_hash.empty() || expected_hash == input_hash) {
+        EVOENGINE_LOG("Force-load MeshBuffers: recomputed hash " << input_hash << " matches expected"
+                                                                 << (expected_hash.empty() ? "" : (" " + expected_hash))
+                                                                 << ".");
+      } else {
+        EVOENGINE_WARNING("Force-load MeshBuffers: recomputed hash " << input_hash << " differs from expected "
+                                                                     << expected_hash
+                                                                     << " (subdivision text precision / growth drift). "
+                                                                        "Loading stored buffer anyway.");
+      }
       const std::filesystem::path force_yml = force_bin.parent_path() / (force_bin.stem().string() + ".yml");
       EVOENGINE_LOG("Force-loading MeshBuffers from " << force_bin.string() << " (recomputed hash " << input_hash
                                                       << ").");
@@ -5047,9 +5057,9 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
                                                               << "; falling back to hash lookup / remesh.");
     }
 
-    if (!loaded_from_cache && !meshing_settings.override_meshing_buffer && std::filesystem::exists(bin_path)) {
+    if (!override_buffer && !loaded_from_cache && std::filesystem::exists(bin_path)) {
       loaded_from_cache = try_load_cache_at(bin_path, yml_path);
-    } else if (!loaded_from_cache && !meshing_settings.override_meshing_buffer &&
+    } else if (!override_buffer && !loaded_from_cache &&
                meshing_settings.alpha_cutoff == kLegacyDefaultAlphaCutoff) {
       // Pre-alpha_cutoff hashes omitted the cutoff (always 10). Fall back and migrate to the new name.
       MeshingInputHashStats legacy_stats = ComputeMeshingInputHashStats(
@@ -5075,9 +5085,7 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
       } else if (!loaded_from_cache) {
         EVOENGINE_LOG("Meshing buffer cache miss " << input_hash << " (no file at " << bin_path.string() << ").");
       }
-    } else if (!loaded_from_cache && meshing_settings.override_meshing_buffer) {
-      EVOENGINE_LOG("Meshing buffer override enabled; remeshing for hash " << input_hash << ".");
-    } else if (!loaded_from_cache) {
+    } else if (!override_buffer && !loaded_from_cache) {
       EVOENGINE_LOG("Meshing buffer cache miss " << input_hash << " (no file at " << bin_path.string() << ").");
     }
 
@@ -5154,7 +5162,13 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
     EVOENGINE_ERROR("Kinetic Voronoi meshing failed: " << exception.what()
                                                        << "; cancelling update, previous mesh buffers kept.");
     WriteMeshingFailureStatistics(exception.what());
-    restore_previous_meshing_state();
+    try {
+      restore_previous_meshing_state();
+    } catch (const std::exception& restore_exception) {
+      EVOENGINE_ERROR("Failed to restore previous mesh buffers: " << restore_exception.what());
+    } catch (...) {
+      EVOENGINE_ERROR("Failed to restore previous mesh buffers with an unknown error.");
+    }
     last_meshing_succeeded_ = false;
     return false;
   } catch (...) {
@@ -5162,7 +5176,13 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
         "Kinetic Voronoi meshing failed with an unknown error; cancelling update, previous mesh buffers "
         "kept.");
     WriteMeshingFailureStatistics("unknown error");
-    restore_previous_meshing_state();
+    try {
+      restore_previous_meshing_state();
+    } catch (const std::exception& restore_exception) {
+      EVOENGINE_ERROR("Failed to restore previous mesh buffers: " << restore_exception.what());
+    } catch (...) {
+      EVOENGINE_ERROR("Failed to restore previous mesh buffers with an unknown error.");
+    }
     last_meshing_succeeded_ = false;
     return false;
   }
@@ -5610,7 +5630,20 @@ bool eco_sys_lab_package::BuildKineticMeshingInputs(const DynamicStrandsInitiali
         continue;
       }
 
-      SkeletonNodeHandle branch_node = strand_guide_points[branch_strands.front()][h].node_handle;
+      size_t live_strand_id = branch_strands.front();
+      bool branch_continues = false;
+      for (size_t strand_id : branch_strands) {
+        if (h < strand_guide_points[strand_id].size()) {
+          live_strand_id = strand_id;
+          branch_continues = true;
+          break;
+        }
+      }
+      if (!branch_continues) {
+        continue;
+      }
+
+      SkeletonNodeHandle branch_node = strand_guide_points[live_strand_id][h].node_handle;
       std::map<SkeletonNodeHandle, size_t> node_to_branch_map;
 
       node_to_branch_map[branch_node] = branch_id;
@@ -6304,7 +6337,7 @@ void eco_sys_lab_package::DsKineticVoronoiMeshing::InspectSharedMeshingSettings(
   ImGui::Checkbox("Override buffer", &meshing_settings.override_meshing_buffer);
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
-        "When enabled, skip loading a cached meshing buffer and overwrite it with newly computed mesh data.");
+        "Treat the cache as a miss: ignore force-load and any cached .bin, remesh from live inputs, and overwrite.");
   }
   ImGui::Checkbox("Recompute segment pairs from mesh", &meshing_settings.recompute_segment_pairs);
   if (ImGui::IsItemHovered()) {

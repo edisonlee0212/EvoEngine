@@ -540,7 +540,8 @@ void DynamicStrandsDemo::TryFinishTreeGrowthAndStartMeshing() {
     }
     return;
   }
-  if (!pending_precomputed_cli_id_.empty()) {
+  const bool override_buffer = DsKineticVoronoiMeshing::meshing_settings.override_meshing_buffer;
+  if (!pending_precomputed_cli_id_.empty() && !override_buffer) {
     // Kinetic Voronoi from cached MeshBuffers; Alpha Shape tetrahedral mesh generated fresh.
     dts->initialize_parameters.meshing_type = MeshingType::Both;
     try {
@@ -556,7 +557,6 @@ void DynamicStrandsDemo::TryFinishTreeGrowthAndStartMeshing() {
     }
     DsKineticVoronoiMeshing::meshing_settings.force_load_meshing_buffer_bin = pending_precomputed_mesh_bin_;
     DsKineticVoronoiMeshing::meshing_settings.force_load_expected_hash = pending_precomputed_hash_;
-    DsKineticVoronoiMeshing::meshing_settings.override_meshing_buffer = false;
     EVOENGINE_LOG("Precomputed " << pending_precomputed_cli_id_
                                  << ": meshing=Both (force-load Kinetic Voronoi buffer, generate Alpha Shape tets).");
     pending_precomputed_cli_id_.clear();
@@ -564,6 +564,14 @@ void DynamicStrandsDemo::TryFinishTreeGrowthAndStartMeshing() {
     pending_precomputed_mesh_bin_.clear();
     pending_precomputed_hash_.clear();
   } else {
+    if (!pending_precomputed_cli_id_.empty()) {
+      EVOENGINE_LOG("Precomputed " << pending_precomputed_cli_id_
+                                   << ": override buffer on, ignoring stored StrandTree/MeshBuffers.");
+      pending_precomputed_cli_id_.clear();
+      pending_precomputed_strand_tree_.clear();
+      pending_precomputed_mesh_bin_.clear();
+      pending_precomputed_hash_.clear();
+    }
     dts->prescribed_subdivisions_by_strand.clear();
   }
   if (!alpha_sweep_.empty()) {
