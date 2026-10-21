@@ -35,11 +35,15 @@ bool eco_sys_lab_package::ExportPrecomputeStrandTreeJob(
     const bool fixed_subdivision_seed, const std::string& meshing_buffer_description,
     const std::string& statistics_experiment_tag, const std::filesystem::path& strand_tree_path,
     const std::filesystem::path& job_path, const std::filesystem::path& stats_csv_path,
-    const std::filesystem::path& log_path, const int workers) {
+    const std::filesystem::path& log_path, const int workers,
+    std::shared_ptr<DynamicStrands>* out_dynamic_strands, std::string* out_input_hash) {
   const bool previous_dry_run = DsKineticVoronoiMeshing::meshing_settings.dry_run_strand_tree_only;
   try {
     const std::string experiment_tag =
         SanitizeExperimentTag(statistics_experiment_tag.empty() ? "precompute" : statistics_experiment_tag);
+
+    // Capture before dry-run disables collection; worker remeshes when stats are requested.
+    const bool force_remesh_for_stats = DsKineticVoronoiMeshing::meshing_settings.collect_meshing_statistics;
 
     DsKineticVoronoiMeshing::meshing_settings.meshing_buffer_description = meshing_buffer_description;
     DsKineticVoronoiMeshing::meshing_settings.override_meshing_buffer = false;
@@ -124,6 +128,7 @@ bool eco_sys_lab_package::ExportPrecomputeStrandTreeJob(
         (input_hash + ".bin");
     job << "input_hash=" << input_hash << "\n";
     job << "mesh_buffer_bin=" << mesh_buffer_bin.string() << "\n";
+    job << "force_remesh=" << (force_remesh_for_stats ? 1 : 0) << "\n";
 
     const glm::mat4& root = dynamic_strands->kinetic_voronoi_meshing->last_meshing_root_transform_;
     job << "root_transform=";
@@ -144,6 +149,12 @@ bool eco_sys_lab_package::ExportPrecomputeStrandTreeJob(
 
     EVOENGINE_LOG("Precompute export wrote StrandTree " << strand_tree_path.string() << " and job " << job_path.string()
                                                         << " (hash=" << input_hash << ")");
+    if (out_input_hash) {
+      *out_input_hash = input_hash;
+    }
+    if (out_dynamic_strands) {
+      *out_dynamic_strands = std::move(dynamic_strands);
+    }
     return true;
   } catch (const std::exception& ex) {
     DsKineticVoronoiMeshing::meshing_settings.dry_run_strand_tree_only = previous_dry_run;

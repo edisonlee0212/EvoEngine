@@ -179,6 +179,8 @@ class EVOENGINE_API PackageManager final {
   static std::vector<std::filesystem::path> GetSearchPaths();
   static std::vector<AvailablePackageInfo> GetAvailablePackages();
   static std::vector<LoadedPackageInfo> GetLoadedPackages();
+  /// Resolve an exported symbol from a currently loaded runtime package module.
+  static void* GetLoadedPackageSymbol(const std::string& package_name, const char* symbol_name);
 
   static void IncrementLiveObject(const std::string& package_name);
   static void DecrementLiveObject(const std::string& package_name);

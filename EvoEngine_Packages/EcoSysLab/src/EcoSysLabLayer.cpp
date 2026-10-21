@@ -216,6 +216,10 @@ void EcoSysLabLayer::SetOnAutoGrowFinished(std::function<void()> callback) {
   on_auto_grow_finished_ = std::move(callback);
 }
 
+void EcoSysLabLayer::SetDemoGrowthEnabled(const bool enabled) {
+  demo_growth_enabled_ = enabled;
+}
+
 void EcoSysLabLayer::UpdateDemoTreeGrowth() {
   if (demo_tree_growth_finished_ || !ProjectManager::IsProjectIdle()) {
     return;

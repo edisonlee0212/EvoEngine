@@ -461,7 +461,6 @@ void EcoSysLabEditorLayer::DrawDynamicStrandsSettingsGui(const std::shared_ptr<E
   }
   ImGui::Checkbox("Rendering", &runtime->dynamic_strands_settings_.enable_rendering);
   enum class ActiveMeshVisualization : int { Kinetic = 0, Alpha = 1 };
-  static int active_mesh_visualization = static_cast<int>(ActiveMeshVisualization::Kinetic);
   bool has_kinetic_meshing = false;
   bool has_alpha_meshing = false;
   if (const auto scene = ApplicationContext::Get().GetActiveScene()) {
@@ -479,12 +478,9 @@ void EcoSysLabEditorLayer::DrawDynamicStrandsSettingsGui(const std::shared_ptr<E
   const bool dual_mesh_visualization = has_kinetic_meshing && has_alpha_meshing;
   // Apply radio → enable flags before drawing checkboxes so dual-mode UI does not fight ImGui.
   // Only the primary meshes are exclusive; splinters/strands stay gated by secondary_rendering_allowed.
-  if (dual_mesh_visualization) {
-    const bool show_kinetic = active_mesh_visualization == static_cast<int>(ActiveMeshVisualization::Kinetic);
-    DsKineticVoronoiMeshing::RefRenderSettings().segment_meshlet_render_parameters.enabled = show_kinetic;
-    DsAlphaShapeMeshing::RefRenderSettings().branches_render_parameters.enabled = !show_kinetic;
-    DsAlphaShapeMeshing::RefRenderSettings().secondary_rendering_allowed = !show_kinetic;
-  }
+  DynamicStrands::ApplyDualMeshVisualization(has_kinetic_meshing, has_alpha_meshing,
+                                             runtime->dynamic_strands_settings_.active_mesh_visualization ==
+                                                 static_cast<int>(ActiveMeshVisualization::Kinetic));
   if (ImGui::TreeNode("Rendering settings")) {
     if (const auto scene_camera = editor_layer->GetSceneCamera();
         scene_camera && Camera::IsRayCameraRenderMode(scene_camera->camera_render_mode)) {
@@ -498,10 +494,11 @@ void EcoSysLabEditorLayer::DrawDynamicStrandsSettingsGui(const std::shared_ptr<E
     }
     if (dual_mesh_visualization) {
       ImGui::TextUnformatted("Active mesh visualization");
-      ImGui::RadioButton("Kinetic Voronoi", &active_mesh_visualization,
+      ImGui::RadioButton("Kinetic Voronoi", &runtime->dynamic_strands_settings_.active_mesh_visualization,
                          static_cast<int>(ActiveMeshVisualization::Kinetic));
       ImGui::SameLine();
-      ImGui::RadioButton("Alpha Shape", &active_mesh_visualization, static_cast<int>(ActiveMeshVisualization::Alpha));
+      ImGui::RadioButton("Alpha Shape", &runtime->dynamic_strands_settings_.active_mesh_visualization,
+                         static_cast<int>(ActiveMeshVisualization::Alpha));
       if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Only one primary mesh backend draws at a time when both are present.");
       }

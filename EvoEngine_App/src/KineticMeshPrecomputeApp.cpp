@@ -31,6 +31,7 @@ struct JobConfig {
   int workers = 4;
   glm::mat4 root_transform{1.0f};
   bool has_root_transform = false;
+  bool force_remesh = false;
 };
 
 void PrintUsage() {
@@ -40,7 +41,8 @@ void PrintUsage() {
             << "Job file keys (one per line, key=value):\n"
             << "  strand_tree, stats_csv, log, experiment_tag, description,\n"
             << "  alpha_cutoff, branch_alpha_cutoff, look_ahead, workers,\n"
-            << "  input_hash, mesh_buffer_bin, root_transform (16 comma-separated floats, column-major)\n";
+            << "  input_hash, mesh_buffer_bin, force_remesh (0/1),\n"
+            << "  root_transform (16 comma-separated floats, column-major)\n";
 }
 
 bool ParseRootTransform(const std::string& value, glm::mat4& out) {
@@ -104,6 +106,8 @@ bool ParseKeyValueFile(const std::filesystem::path& path, JobConfig& out) {
       out.input_hash = value;
     } else if (key == "mesh_buffer_bin") {
       out.mesh_buffer_bin = value;
+    } else if (key == "force_remesh") {
+      out.force_remesh = (value == "1" || value == "true" || value == "True");
     } else if (key == "root_transform") {
       if (!ParseRootTransform(value, out.root_transform)) {
         std::cerr << "Invalid root_transform (need 16 comma-separated floats)\n";
@@ -259,9 +263,12 @@ int RunJob(const JobConfig& config) {
     bin_path = std::filesystem::path("MeshBuffers") / (config.input_hash + ".bin");
   }
 
-  if (std::filesystem::exists(bin_path)) {
+  if (std::filesystem::exists(bin_path) && !config.force_remesh) {
     KINDS_INFO("MeshBuffers cache already present, skipping meshing: " << bin_path.string());
     return 0;
+  }
+  if (std::filesystem::exists(bin_path) && config.force_remesh) {
+    KINDS_INFO("force_remesh=1: remeshing despite existing MeshBuffers cache: " << bin_path.string());
   }
 
   KINDS_INFO("Loading StrandTree: " << config.strand_tree_path.string());

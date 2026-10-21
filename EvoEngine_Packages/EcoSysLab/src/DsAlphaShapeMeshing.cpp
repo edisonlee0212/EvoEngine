@@ -491,6 +491,8 @@ void eco_sys_lab_package::DsAlphaShapeMeshing::BuildRenderComputePipelines() {
 }
 
 void eco_sys_lab_package::DsAlphaShapeMeshing::RenderCompute(const bool physics_simulation_active) const {
+  if (!render_settings.branches_render_parameters.enabled && !render_settings.secondary_rendering_allowed)
+    return;
   if (dynamic_strands->segments.empty())
     return;
   const uint32_t work_group_invocations = Platform::GetInstance().GetCapabilities().compute_work_group_invocations;
@@ -589,9 +591,23 @@ void eco_sys_lab_package::DsAlphaShapeMeshing::Upload() {
   if (profile_bundle_boundary_polygons_.empty() && !uniform_particles.empty()) {
     BuildProfileBundleBoundaryPolygons();
   }
-  device_uniform_particles_buffer->UploadVector(uniform_particles);
+  if (uniform_particles.empty()) {
+    GpuUniformParticle dummy{};
+    device_uniform_particles_buffer->Resize(sizeof(dummy));
+    device_uniform_particles_buffer->Upload(dummy);
+  } else {
+    device_uniform_particles_buffer->Resize(uniform_particles.size() * sizeof(GpuUniformParticle));
+    device_uniform_particles_buffer->UploadVector(uniform_particles);
+  }
   device_uniform_particles_buffer->SetDebugName("Uniform Particles Buffer");
-  device_delaunay_tetrahedrons_buffer->UploadVector(delaunay_tetrahedrons);
+  if (delaunay_tetrahedrons.empty()) {
+    GpuDelaunayTetrahedron dummy{};
+    device_delaunay_tetrahedrons_buffer->Resize(sizeof(dummy));
+    device_delaunay_tetrahedrons_buffer->Upload(dummy);
+  } else {
+    device_delaunay_tetrahedrons_buffer->Resize(delaunay_tetrahedrons.size() * sizeof(GpuDelaunayTetrahedron));
+    device_delaunay_tetrahedrons_buffer->UploadVector(delaunay_tetrahedrons);
+  }
   device_delaunay_tetrahedrons_buffer->SetDebugName("Delaunay Tetrahedrons Buffer");
 
   const size_t tet_count = std::max<size_t>(1, delaunay_tetrahedrons.size());
@@ -1400,11 +1416,13 @@ void DsAlphaShapeMeshing::ComputeDelaunay(std::vector<GpuDelaunayTetrahedron>& t
 #pragma region registration
 void DsAlphaShapeMeshing::RegisterRenderInstances(Handle& rendering_instance_handle, std::shared_ptr<Scene> scene,
                                                   Entity& owner) {
-  if (render_settings.branches_render_parameters.solid) {
-    RegisterBranchesRenderInstance(rendering_instance_handle, scene, owner);
-  }
-  if (render_settings.branches_render_parameters.wireframe) {
-    RegisterBranchesWireframeRenderInstance(rendering_instance_handle, scene, owner);
+  if (render_settings.branches_render_parameters.enabled) {
+    if (render_settings.branches_render_parameters.solid) {
+      RegisterBranchesRenderInstance(rendering_instance_handle, scene, owner);
+    }
+    if (render_settings.branches_render_parameters.wireframe) {
+      RegisterBranchesWireframeRenderInstance(rendering_instance_handle, scene, owner);
+    }
   }
   if (!render_settings.secondary_rendering_allowed) {
     return;

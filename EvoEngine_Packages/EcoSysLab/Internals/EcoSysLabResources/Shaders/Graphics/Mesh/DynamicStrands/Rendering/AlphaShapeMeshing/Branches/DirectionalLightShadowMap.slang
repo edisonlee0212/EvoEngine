@@ -40,10 +40,14 @@ void main(in payload Task ts_in, uint3 group_id : SV_GroupID, uint lane_id : SV_
   const uint laneID = lane_id;
   uint tet_id = ts_in.baseID + ts_in.deltaIDs[group_id.x];
 
-  // report amount of accepted triangles
-  SetMeshOutputCounts(TETRAHEDRON_VERTICES_SIZE, delaunay_tetrahedrons[tet_id].triangles_accepted);
   DelaunayTetrahedron tet = delaunay_tetrahedrons[tet_id];
-  // set up vertex properties
+  uint accepted = 0;
+  [[unroll]]
+  for (uint t = 0; t < TETRAHEDRON_TRIANGLE_SIZE; ++t) {
+    if (tet.render_neighbor[t] == 1)
+      accepted++;
+  }
+  SetMeshOutputCounts(TETRAHEDRON_VERTICES_SIZE, accepted);
   float4x4 transform = EE_DIRECTIONAL_LIGHTS[EE_CAMERA_INDEX].light_space_matrix[EE_INSTANCE_INDEX];
 
   [[unroll]]
@@ -56,16 +60,13 @@ void main(in payload Task ts_in, uint3 group_id : SV_GroupID, uint lane_id : SV_
     vertices[vertex_index].position = mul(float4(vertex_position, 1.0), transform);
   }
 
-  // assign all accepted triangles
-  [[unroll]]
-  for (uint i = 0; i < uint(TETRAHEDRON_PRIMITIVE_ITERATIONS); ++i) {
-    uint triangle_index = laneID + i * WORKGROUP_SIZE;
-    if (triangle_index < TETRAHEDRON_TRIANGLE_SIZE) {
-      if (delaunay_tetrahedrons[tet_id].render_neighbor[triangle_index] == 1) {
-        // count triangles downwards
-        int index;
-        InterlockedAdd(delaunay_tetrahedrons[tet_id].triangles_accepted, -1, index);
-        output_indices[index - 1] = triangles[triangle_index];
+  if (laneID == 0) {
+    uint compact = 0;
+    [[unroll]]
+    for (uint t = 0; t < TETRAHEDRON_TRIANGLE_SIZE; ++t) {
+      if (tet.render_neighbor[t] == 1) {
+        output_indices[compact] = triangles[t];
+        compact++;
       }
     }
   }

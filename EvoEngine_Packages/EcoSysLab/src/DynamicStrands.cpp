@@ -239,6 +239,26 @@ void DynamicStrands::FungusStep(const FungusParameters& fungus_parameters, const
   }
 }
 
+void DynamicStrands::ApplyDualMeshVisualization(const bool has_kinetic, const bool has_alpha,
+                                                const bool show_kinetic) {
+  static bool was_dual = false;
+  const bool dual = has_kinetic && has_alpha;
+  if (dual) {
+    DsKineticVoronoiMeshing::RefRenderSettings().segment_meshlet_render_parameters.enabled = show_kinetic;
+    DsAlphaShapeMeshing::RefRenderSettings().branches_render_parameters.enabled = !show_kinetic;
+    DsAlphaShapeMeshing::RefRenderSettings().secondary_rendering_allowed = !show_kinetic;
+  } else if (was_dual) {
+    if (has_kinetic) {
+      DsKineticVoronoiMeshing::RefRenderSettings().segment_meshlet_render_parameters.enabled = true;
+    }
+    if (has_alpha) {
+      DsAlphaShapeMeshing::RefRenderSettings().branches_render_parameters.enabled = true;
+      DsAlphaShapeMeshing::RefRenderSettings().secondary_rendering_allowed = true;
+    }
+  }
+  was_dual = dual;
+}
+
 void DynamicStrands::InitMeshingAlgorithm(MeshingType meshing_type) {
   kinetic_voronoi_meshing.reset();
   alpha_shape_meshing.reset();
@@ -258,6 +278,7 @@ void DynamicStrands::InitMeshingAlgorithm(MeshingType meshing_type) {
     alpha_shape_meshing = std::make_shared<DsAlphaShapeMeshing>();
     alpha_shape_meshing->dynamic_strands = this;
   }
+  ApplyDualMeshVisualization(want_kinetic, want_alpha, true);
 }
 
 void DynamicStrands::EnsureMeshingAlgorithms(MeshingType meshing_type) {
@@ -268,6 +289,8 @@ void DynamicStrands::EnsureMeshingAlgorithms(MeshingType meshing_type) {
     return;
   }
 
+  const bool had_kinetic = kinetic_voronoi_meshing != nullptr;
+  const bool had_alpha = alpha_shape_meshing != nullptr;
   bool created_any = false;
   if (want_kinetic) {
     if (!kinetic_voronoi_meshing) {
@@ -288,6 +311,9 @@ void DynamicStrands::EnsureMeshingAlgorithms(MeshingType meshing_type) {
     alpha_shape_meshing.reset();
   }
 
+  if (created_any || had_kinetic != want_kinetic || had_alpha != want_alpha) {
+    ApplyDualMeshVisualization(want_kinetic, want_alpha, true);
+  }
   if (!created_any) {
     return;
   }

@@ -162,44 +162,49 @@ void main(in payload Task ts_in, uint3 group_id : SV_GroupID, uint lane_id : SV_
   uint tet_id = ts_in.baseID + ts_in.deltaIDs[group_id.x];
 
   DelaunayTetrahedron tet = delaunay_tetrahedrons[tet_id];
-  // report amount of accepted triangles
-  SetMeshOutputCounts(TETRAHEDRON_VERTICES_SIZE, tet.triangles_accepted);
+  uint accepted = 0;
+  [[unroll]]
+  for (uint t = 0; t < TETRAHEDRON_TRIANGLE_SIZE; ++t) {
+    if (tet.render_neighbor[t] == 1)
+      accepted++;
+  }
+  SetMeshOutputCounts(TETRAHEDRON_VERTICES_SIZE, accepted);
 
-  // assign all accepted triangles
+  if (laneID == 0) {
+    uint compact = 0;
+    [[unroll]]
+    for (uint t = 0; t < TETRAHEDRON_TRIANGLE_SIZE; ++t) {
+      if (tet.render_neighbor[t] == 1) {
+        output_indices[compact] = triangles[t];
+        compact++;
+      }
+    }
+  }
+
   [[unroll]]
   for (uint i = 0; i < uint(TETRAHEDRON_PRIMITIVE_ITERATIONS); ++i) {
     uint triangle_index = laneID + i * WORKGROUP_SIZE;
-    if (triangle_index < TETRAHEDRON_TRIANGLE_SIZE) {
-      if (tet.render_neighbor[triangle_index] == 1) {
-        // count triangles downwards
-        int index;
-        InterlockedAdd(delaunay_tetrahedrons[tet_id].triangles_accepted, -1, index);
-        output_indices[index - 1] = triangles[triangle_index];
+    if (triangle_index < TETRAHEDRON_TRIANGLE_SIZE && tet.render_neighbor[triangle_index] == 1) {
+      [[unroll]]
+      for (int j = 0; j < 3; j++) {
+        uint vertex_index = triangles[triangle_index][j];
+        uint particle_index = tet.indices[lookup[vertex_index]];
+        UniformParticle uniform_particle = uniform_particles[particle_index];
 
-        [[unroll]]
-        for (int j = 0; j < 3; j++) {
-          uint vertex_index = triangles[triangle_index][j];
-          uint particle_index = tet.indices[lookup[vertex_index]];
-          UniformParticle uniform_particle = uniform_particles[particle_index];
+        if (uniform_particle.is_on_surface == 1) {
+          Segment segment = segments[uniform_particle.segment_handle];
+          Particle segment_particle0 = segment_particle0s[uniform_particle.segment_handle];
+          Particle segment_particle1 = segment_particle1s[uniform_particle.segment_handle];
+          float3 right = rotate_vec3(segment.q, float3(1, 0, 0));
+          float3 up = rotate_vec3(segment.q, float3(0, 1, 0));
+          float3 forward = rotate_vec3(segment.q, float3(0, 0, 1));
+          float3x3 seg_to_world = float3x3(right, up, forward);
+          float3 normal = normalize(mul(uniform_particle.normal_deg.xyz, seg_to_world));
 
-          if (uniform_particle.is_on_surface == 1) {
-            Segment segment = segments[uniform_particle.segment_handle];
-            Particle segment_particle0 = segment_particle0s[uniform_particle.segment_handle];
-            Particle segment_particle1 = segment_particle1s[uniform_particle.segment_handle];
-            // basis vectors of segment space
-            float3 right = rotate_vec3(segment.q, float3(1, 0, 0));
-            float3 up = rotate_vec3(segment.q, float3(0, 1, 0));
-            float3 forward = rotate_vec3(segment.q, float3(0, 0, 1));
-
-            // now do a basis transform from segment to world space
-            float3x3 seg_to_world = float3x3(right, up, forward);
-            float3 normal = normalize(mul(uniform_particle.normal_deg.xyz, seg_to_world));
-
-            SetUpTriangleVertex(vertices, vertex_index, normal, uniform_particle, tet.is_bark[triangle_index], tet_id);
-          } else {
-            SetUpTriangleVertex(vertices, vertex_index, normalize(uniform_particle.normal_deg.xyz), uniform_particle,
-                                tet.is_bark[triangle_index], tet_id);
-          }
+          SetUpTriangleVertex(vertices, vertex_index, normal, uniform_particle, tet.is_bark[triangle_index], tet_id);
+        } else {
+          SetUpTriangleVertex(vertices, vertex_index, normalize(uniform_particle.normal_deg.xyz), uniform_particle,
+                              tet.is_bark[triangle_index], tet_id);
         }
       }
     }

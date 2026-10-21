@@ -39,6 +39,8 @@ class EcoSysLabLayer : public ILayer {
   void StopAutoGrow();
   [[nodiscard]] bool IsAutoGrowing() const;
   void SetOnAutoGrowFinished(std::function<void()> callback);
+  /// When false, skip the built-in Acacia demo growth on EcoSysLabProject/test.eveproj (batch tools).
+  void SetDemoGrowthEnabled(bool enabled);
   [[nodiscard]] bool IsDynamicStrandsPhysicsRunning() const;
   [[nodiscard]] bool IsDynamicStrandsFungusRunning() const;
   [[nodiscard]] int GetDynamicStrandsFungusStepsPerFrame() const;
@@ -72,6 +74,8 @@ class EcoSysLabLayer : public ILayer {
     bool enable_fungus = true;
     bool enable_geometry_updates = true;
     bool enable_rendering = true;
+    /// 0 = Kinetic Voronoi, 1 = Alpha Shape. Used when both meshing backends exist.
+    int active_mesh_visualization = 0;
     int remaining_step = 0;
     int remaining_fungus_step = 0;
     int remaining_geometry_step = 0;

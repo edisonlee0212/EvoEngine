@@ -35,26 +35,9 @@ void main(uint3 group_id : SV_GroupID, uint lane_id : SV_GroupIndex) {
 
     if (tetrahedron_index_global >= tetrahedrons_size)
       break;
-    bool render = true;
-
-    delaunay_tetrahedrons[tetrahedron_index_global].mesh_looked_at = 0;
-    delaunay_tetrahedrons[tetrahedron_index_global].task_looked_at = 0;
-    delaunay_tetrahedrons[tetrahedron_index_global].triangles_accepted = 0;
-
-    InterlockedAdd(delaunay_tetrahedrons[tetrahedron_index_global].task_looked_at, 1);
-    DelaunayTetrahedron delaunay_tetrahedron = delaunay_tetrahedrons[tetrahedron_index_global];
-
-    if (delaunay_tetrahedrons[tetrahedron_index_global].inside == 0) {
-      render = false;
-    } else {
-      // determine which triangles need to be rendered
-      [[unroll]]
-      for (uint triangle_index = 0; triangle_index < 4; ++triangle_index) {
-        if (delaunay_tetrahedrons[tetrahedron_index_global].render_neighbor[triangle_index] == 1) {
-          InterlockedAdd(delaunay_tetrahedrons[tetrahedron_index_global].triangles_accepted, 1);
-        }
-      }
-    }
+    // Read-only: mesh shaders compact from render_neighbor. Writing triangles_accepted /
+    // looked_at here races with filtering and other cameras/shadows and emits ghost faces.
+    const bool render = delaunay_tetrahedrons[tetrahedron_index_global].inside != 0;
 
     uint4 vote_tetrahedrons = WaveActiveBallot(render);
     uint num_tetrahedrons = (countbits(vote_tetrahedrons.x) + countbits(vote_tetrahedrons.y) + countbits(vote_tetrahedrons.z) + countbits(vote_tetrahedrons.w));

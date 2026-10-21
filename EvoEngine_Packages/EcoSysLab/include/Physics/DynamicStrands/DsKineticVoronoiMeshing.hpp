@@ -97,6 +97,9 @@ class DsKineticVoronoiMeshing : public DsMeshing {
     bool cache_hit_skip_load = false;
     /// Cap for kinDS @c parallel_for / related Jobs loops. 0 = use the Jobs pool size (editor default).
     size_t kinds_parallel_for_workers = 0;
+    /// When true, after a physical runtime-branch cut each child runs on its own event queue
+    /// (@ref kinDS::TreeMesher::Settings::parallelize_independent_runtime_branches). Default on.
+    bool parallelize_independent_runtime_branches = true;
     bool dry_run_strand_tree_only = false;
     bool debug_svg = false;
     /// When true, kinDS collects runtime/event statistics and writes CSV after meshing

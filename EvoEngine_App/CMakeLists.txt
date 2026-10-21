@@ -205,6 +205,17 @@ register_evoengine_app(DDGIApp OFF)
 register_evoengine_app(EcoSysLabApp OFF)
 register_evoengine_app(DigitalAgricultureApp OFF)
 register_evoengine_app(LSystemApp OFF)
+register_evoengine_app(TreeBatchApp ON)
+# Console CLI tool: do not use the Windows GUI subsystem. Batch logic lives in EcoSysLabPackage
+# (EcoSysLabRunTreeBatch); the host loads Packages/EcoSysLabPackage.dll via PackageManager.
+if(TARGET TreeBatchApp)
+	if(WIN32)
+		set_target_properties(TreeBatchApp PROPERTIES WIN32_EXECUTABLE FALSE)
+	endif()
+	if(TARGET EcoSysLabPackage)
+		add_dependencies(TreeBatchApp EcoSysLabPackage)
+	endif()
+endif()
 
 # kinDS-only worker EXE (no EvoEngine / Vulkan). Same layout/install path as other apps,
 # but intentionally not register_evoengine_app — it must stay a lightweight companion.
@@ -246,6 +257,9 @@ endfunction()
 register_kinds_worker_app(KineticMeshPrecomputeApp ON)
 if(TARGET EvoEngineEditor AND TARGET KineticMeshPrecomputeApp)
 	add_dependencies(EvoEngineEditor KineticMeshPrecomputeApp)
+endif()
+if(TARGET TreeBatchApp AND TARGET KineticMeshPrecomputeApp)
+	add_dependencies(TreeBatchApp KineticMeshPrecomputeApp)
 endif()
 
 # Setup an empty application for quicker compilation for testing SDK

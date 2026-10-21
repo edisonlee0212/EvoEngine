@@ -1663,6 +1663,7 @@ kinDS::MeshingBufferHashSettings CurrentMeshingBufferHashSettings() {
   out.branch_alpha_cutoff = settings.branch_alpha_cutoff;
   out.look_ahead = settings.look_ahead;
   out.hinge_only_profile_plane_mix = settings.hinge_only_profile_plane_mix;
+  out.parallelize_independent_runtime_branches = settings.parallelize_independent_runtime_branches;
   return out;
 }
 
@@ -3697,12 +3698,10 @@ bool DsKineticVoronoiMeshing::IntersectMeshletsWithBoundary(const kinDS::Voronoi
   Upload();  // remapped / rebuilt meshlet segment / neighbor / pair indices
   UploadPhysicsSegmentsAndPairs();
   UpdateBindings();
-  // Intersection only rewrites Kinetic meshlets. With MeshingType::Both, Alpha still draws the
-  // uncut log unless EcoSysLab Layer's dual-viz radio is open — mirror that exclusivity here.
-  if (dynamic_strands && dynamic_strands->GetAlphaShapeMeshing()) {
-    RefRenderSettings().segment_meshlet_render_parameters.enabled = true;
-    DsAlphaShapeMeshing::RefRenderSettings().branches_render_parameters.enabled = false;
-    DsAlphaShapeMeshing::RefRenderSettings().secondary_rendering_allowed = false;
+  // Intersection only rewrites Kinetic meshlets. Keep dual-viz exclusivity even if the
+  // EcoSysLab Layer inspector is not open (Kinetic failure must not leave both drawing).
+  if (dynamic_strands) {
+    DynamicStrands::ApplyDualMeshVisualization(true, dynamic_strands->GetAlphaShapeMeshing() != nullptr, true);
   }
   EVOENGINE_LOG("Intersection complete. GPU meshlet buffers updated ("
                 << segment_meshlet_vertices.size() << " vertices, " << segment_meshlet_triangles.size()
@@ -4929,6 +4928,8 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
     tree_mesher_->getSettings().store_mesh_metadata = meshing_settings.store_mesh_metadata;
     tree_mesher_->getSettings().export_separate_contributor_objects =
         meshing_settings.export_separate_contributor_objects;
+    tree_mesher_->getSettings().parallelize_independent_runtime_branches =
+        meshing_settings.parallelize_independent_runtime_branches;
 
     LogMeshingInputHashStats(hash_stats);
     const std::string& input_hash = hash_stats.input_hash;
@@ -5916,6 +5917,8 @@ void eco_sys_lab_package::DsKineticVoronoiMeshing::BuildRenderComputePipelines()
 }
 
 void eco_sys_lab_package::DsKineticVoronoiMeshing::RenderCompute(const bool physics_simulation_active) const {
+  if (!render_settings.segment_meshlet_render_parameters.enabled)
+    return;
   if (dynamic_strands->segments.empty())
     return;
   const uint32_t work_group_invocations = Platform::GetInstance().GetCapabilities().compute_work_group_invocations;
@@ -5978,9 +5981,24 @@ void eco_sys_lab_package::DsKineticVoronoiMeshing::Download() {
 }
 
 void eco_sys_lab_package::DsKineticVoronoiMeshing::Upload() {
-  device_segment_meshlet_vertices_buffer->UploadVector(segment_meshlet_vertices);
+  if (segment_meshlet_vertices.empty()) {
+    GpuSegmentMeshletVertex dummy{};
+    device_segment_meshlet_vertices_buffer->Resize(sizeof(dummy));
+    device_segment_meshlet_vertices_buffer->Upload(dummy);
+  } else {
+    device_segment_meshlet_vertices_buffer->Resize(segment_meshlet_vertices.size() * sizeof(GpuSegmentMeshletVertex));
+    device_segment_meshlet_vertices_buffer->UploadVector(segment_meshlet_vertices);
+  }
   device_segment_meshlet_vertices_buffer->SetDebugName("Segment Meshlet Vertices Buffer");
-  device_segment_meshlet_triangles_buffer->UploadVector(segment_meshlet_triangles);
+  if (segment_meshlet_triangles.empty()) {
+    GpuSegmentMeshletTriangle dummy{};
+    device_segment_meshlet_triangles_buffer->Resize(sizeof(dummy));
+    device_segment_meshlet_triangles_buffer->Upload(dummy);
+  } else {
+    device_segment_meshlet_triangles_buffer->Resize(segment_meshlet_triangles.size() *
+                                                    sizeof(GpuSegmentMeshletTriangle));
+    device_segment_meshlet_triangles_buffer->UploadVector(segment_meshlet_triangles);
+  }
   device_segment_meshlet_triangles_buffer->SetDebugName("Segment Meshlet Triangles Buffer");
 
   if (dynamic_strands) {
@@ -6334,6 +6352,13 @@ void eco_sys_lab_package::DsKineticVoronoiMeshing::InspectSharedMeshingSettings(
   ImGui::Checkbox("Debug SVG", &meshing_settings.debug_svg);
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip("Export kinDS segment-builder debug SVGs during meshing.");
+  }
+  ImGui::Checkbox("Parallelize independent runtime branches",
+                  &meshing_settings.parallelize_independent_runtime_branches);
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "After a physical runtime-branch cut, continue each child on its own event queue and "
+        "branch-local section schedule (may run concurrently). Uncheck for global serial kinetic scheduling.");
   }
   ImGui::Checkbox("Collect meshing statistics", &meshing_settings.collect_meshing_statistics);
   if (ImGui::IsItemHovered()) {
@@ -6855,6 +6880,9 @@ void eco_sys_lab_package::DsKineticVoronoiMeshing::RegisterRenderInstances(Handl
 
 void DsKineticVoronoiMeshing::RegisterSegmentMeshletsRenderInstance(Handle& rendering_instance_handle,
                                                                     std::shared_ptr<Scene> scene, Entity& owner) {
+  if (!render_settings.segment_meshlet_render_parameters.enabled) {
+    return;
+  }
   const auto render_layer = ApplicationContext::Get().GetLayer<RenderLayer>();
   if (!render_layer) {
     EVOENGINE_LOG("Failed to render! RenderLayer not present!")

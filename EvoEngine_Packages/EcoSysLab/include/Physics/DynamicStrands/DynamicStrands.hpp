@@ -109,6 +109,10 @@ class DynamicStrands {
   /// Create / drop Kinetic and Alpha meshing objects to match @p meshing_type without rebuilding physics buffers.
   void EnsureMeshingAlgorithms(MeshingType meshing_type);
 
+  /// When both backends exist, only one primary mesh draws. Independent of inspector visibility and of
+  /// Kinetic success/failure. Leaving dual mode re-enables the remaining backend once.
+  static void ApplyDualMeshVisualization(bool has_kinetic, bool has_alpha, bool show_kinetic);
+
   /**
    * \brief Initializes the strand mesh with given parameters.
    * \param initialize_parameters The initialization parameters used for mesh construction.

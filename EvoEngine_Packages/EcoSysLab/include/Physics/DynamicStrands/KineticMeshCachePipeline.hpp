@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -56,7 +57,8 @@ enum class KineticMeshCacheResult {
     bool fixed_subdivision_seed, const std::string& meshing_buffer_description,
     const std::string& statistics_experiment_tag, const std::filesystem::path& strand_tree_path,
     const std::filesystem::path& job_path, const std::filesystem::path& stats_csv_path,
-    const std::filesystem::path& log_path, int workers = 4);
+    const std::filesystem::path& log_path, int workers = 4,
+    std::shared_ptr<DynamicStrands>* out_dynamic_strands = nullptr, std::string* out_input_hash = nullptr);
 
 /// Catalog entry for a succeeded precompute (StrandTree + MeshBuffers.bin available).
 struct PrecomputedExperimentAssets {

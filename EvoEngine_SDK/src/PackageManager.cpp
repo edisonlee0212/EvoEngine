@@ -874,6 +874,19 @@ std::vector<LoadedPackageInfo> PackageManager::GetLoadedPackages() {
   return ret_val;
 }
 
+void* PackageManager::GetLoadedPackageSymbol(const std::string& package_name, const char* symbol_name) {
+  if (!symbol_name || !*symbol_name) {
+    return nullptr;
+  }
+  auto& manager = GetInstance();
+  std::lock_guard lock(manager.mutex_);
+  const auto search = manager.loaded_packages_.find(package_name);
+  if (search == manager.loaded_packages_.end() || !search->second.library) {
+    return nullptr;
+  }
+  return native_library::GetSymbol(search->second.library.get(), symbol_name);
+}
+
 void PackageManager::IncrementLiveObject(const std::string& package_name) {
   auto& manager = GetInstance();
   std::lock_guard lock(manager.mutex_);

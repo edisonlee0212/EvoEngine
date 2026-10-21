@@ -144,6 +144,16 @@ void EcoSysLabLayer::RegisterStrandRenderingProcedure() const {
           }
         };
     if (dynamic_strands_settings_.enable_rendering) {
+      bool has_kinetic_meshing = false;
+      bool has_alpha_meshing = false;
+      for_each_dts_entity([&](const std::shared_ptr<DynamicTreeStrands>& dts) {
+        if (!dts || !dts->dynamic_strands)
+          return;
+        has_kinetic_meshing |= dts->dynamic_strands->GetKineticVoronoiMeshing() != nullptr;
+        has_alpha_meshing |= dts->dynamic_strands->GetAlphaShapeMeshing() != nullptr;
+      });
+      DynamicStrands::ApplyDualMeshVisualization(has_kinetic_meshing, has_alpha_meshing,
+                                                 dynamic_strands_settings_.active_mesh_visualization == 0);
       for_each_dts_entity([&](const std::shared_ptr<DynamicTreeStrands>& dts) {
         if (scene->IsEntityEnabled(dts->GetOwner()) && dts->IsEnabled()) {
           Handle handle = dts->GetHandle();
