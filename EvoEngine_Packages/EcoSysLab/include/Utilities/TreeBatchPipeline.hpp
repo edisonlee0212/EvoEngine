@@ -15,6 +15,8 @@
 
 namespace eco_sys_lab_package {
 
+struct VolumetricTreeExperiment;
+
 /// Settings for CPU OBJ export after a successful MeshBuffers write.
 struct TreeBatchObjExportSettings {
   bool export_obj = true;
@@ -56,12 +58,22 @@ void ApplyTreeBatchMeshingSettings(const TreeBatchMeshingSettings& settings);
 /// Create a Tree entity, assign descriptor/seeds/strand tip count, start EcoSysLab auto-grow.
 /// Caller pumps Application::Loop until EcoSysLabLayer::IsAutoGrowing() is false.
 [[nodiscard]] bool BeginBatchTreeGrowth(const std::shared_ptr<TreeDescriptor>& descriptor, float growth_years,
-                                        int growth_seed, int end_node_strands, Entity& out_tree_entity,
-                                        std::string* error_message = nullptr);
+                                        int growth_iterations, int growth_seed, int end_node_strands,
+                                        Entity& out_tree_entity, std::string* error_message = nullptr,
+                                        const VolumetricTreeExperiment* experiment = nullptr);
 
 /// After growth: BuildStrandModel, count strands, optionally enforce @p max_strands (use <0 to skip).
 [[nodiscard]] bool FinishBatchTreeGrowth(const Entity& tree_entity, StrandModel& out_strand_model, size_t& out_strand_count,
                                          int max_strands = -1, std::string* error_message = nullptr);
+
+/// Grow-path meshing: initialize DynamicStrands and run Kinetic Voronoi in-process (no StrandTree job / worker).
+[[nodiscard]] bool RunBatchKineticMeshing(StrandModel& strand_model,
+                                          DynamicStrandsInitializeParameters initialize_parameters,
+                                          int subdivision_seed, const std::string& description,
+                                          const std::string& experiment_tag,
+                                          const std::filesystem::path& stats_csv_path, int mesh_workers,
+                                          std::shared_ptr<DynamicStrands>& out_dynamic_strands,
+                                          std::string& out_input_hash, std::string* error_message = nullptr);
 
 /// Export StrandTree + job.txt for KineticMeshPrecomputeApp (dry-run, no Vulkan).
 [[nodiscard]] bool ExportBatchStrandTreeJob(StrandModel& strand_model,

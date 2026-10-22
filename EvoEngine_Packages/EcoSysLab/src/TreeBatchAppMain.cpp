@@ -5,7 +5,9 @@
 #include "PackageManager.hpp"
 #include "PathUtils.hpp"
 #include "TreeBatchPipeline.hpp"
+#include "VolumetricTreeExperiment.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <iomanip>
@@ -35,7 +37,11 @@ std::string SanitizeJobFolderToken(std::string token) {
   return token.empty() ? "tree" : token;
 }
 
-std::string MakeJobFolderName(const int job_index, const std::filesystem::path& descriptor_path, const float years) {
+std::string MakeJobFolderName(const int job_index, const std::filesystem::path& descriptor_path, const float years,
+                              const std::string& experiment_cli_id) {
+  if (!experiment_cli_id.empty()) {
+    return SanitizeJobFolderToken(experiment_cli_id) + "_job" + std::to_string(job_index);
+  }
   std::ostringstream years_oss;
   years_oss << std::fixed << std::setprecision(2) << years;
   return SanitizeJobFolderToken(descriptor_path.stem().string()) + "_y" + years_oss.str() + "_job" +
@@ -157,12 +163,21 @@ struct CliConfig {
 
   TreeBatchObjExportSettings obj{};
   TreeBatchMeshingSettings meshing_settings{};
+
+  bool list_experiments = false;
+  bool all_experiments = false;
+  std::vector<std::string> experiment_cli_ids;
+  bool alpha_cutoff_from_cli = false;
+  bool branch_alpha_cutoff_from_cli = false;
+  bool spline_tension_from_cli = false;
+  bool min_segment_length_from_cli = false;
+  bool max_segment_length_from_cli = false;
 };
 
 void PrintUsage() {
   std::cerr
       << "Usage: TreeBatchApp <options>\n"
-      << "  Headless EcoSysLab batch: grow trees, Kinetic Voronoi mesh via KineticMeshPrecomputeApp, export OBJs.\n"
+      << "  Headless EcoSysLab batch: grow trees, Kinetic Voronoi mesh in-process, export OBJs.\n"
       << "  With no arguments (or --help): print this message and exit; nothing is grown or meshed.\n"
       << "\n"
       << "Modes (growth sampling)\n"
@@ -196,11 +211,21 @@ void PrintUsage() {
       << "  --bark-smooth-iterations --bark-smooth-strength [--no-]bark-smooth-lock-boundary\n"
       << "  [--no-]bark-smooth-uvs [--bark-subdivide] [--no-]collect-meshing-statistics\n"
       << "  --mesh-workers N  --export-obj / --no-export-obj\n"
+      << "  --experiment <cli_id>  (repeatable; load Assets/VolumetricExperiments/*.yml)\n"
+      << "  --all-experiments      --list-experiments\n"
       << "  --help\n"
+      << "\n"
+      << "YAML experiments (Assets/VolumetricExperiments/*.yml)\n"
+      << "  --experiment / --all-experiments grow and mesh the same configs as the editor buttons.\n"
+      << "  CLI --years / --end-node-strands / --alpha-cutoff / --seed override YAML when set.\n"
+      << "  --count is ignored while experiments are selected (one job per listed config).\n"
       << "\n"
       << "Examples\n"
       << "  TreeBatchApp --test --count 1 --seed 0\n"
-      << "  TreeBatchApp --count 10 --seed 42 --out D:/batch/run1\n";
+      << "  TreeBatchApp --count 10 --seed 42 --out D:/batch/run1\n"
+      << "  TreeBatchApp --experiment OakThickStump100\n"
+      << "  TreeBatchApp --all-experiments --out D:/batch/experiments\n"
+      << "  TreeBatchApp --list-experiments\n";
 }
 
 /// Exit codes from ParseArgs: run / show help (exit 0) / error (exit 1).
@@ -282,6 +307,14 @@ ParseArgsResult ParseArgs(const int argc, char** argv, CliConfig& cfg, std::vect
       cfg.master_seed_from_cli = true;
     } else if (arg == "--test") {
       cfg.test_mode = true;
+    } else if (arg == "--experiment") {
+      if (!need("--experiment"))
+        return ParseArgsResult::Error;
+      cfg.experiment_cli_ids.push_back(value);
+    } else if (arg == "--all-experiments") {
+      cfg.all_experiments = true;
+    } else if (arg == "--list-experiments") {
+      cfg.list_experiments = true;
     } else if (arg == "--descriptor") {
       if (!need("--descriptor"))
         return ParseArgsResult::Error;
@@ -325,10 +358,12 @@ ParseArgsResult ParseArgs(const int argc, char** argv, CliConfig& cfg, std::vect
       if (!need("--min-segment-length"))
         return ParseArgsResult::Error;
       cfg.min_segment_length = std::stof(value);
+      cfg.min_segment_length_from_cli = true;
     } else if (arg == "--max-segment-length") {
       if (!need("--max-segment-length"))
         return ParseArgsResult::Error;
       cfg.max_segment_length = std::stof(value);
+      cfg.max_segment_length_from_cli = true;
     } else if (arg == "--meshing") {
       if (!need("--meshing"))
         return ParseArgsResult::Error;
@@ -337,10 +372,12 @@ ParseArgsResult ParseArgs(const int argc, char** argv, CliConfig& cfg, std::vect
       if (!need("--alpha-cutoff"))
         return ParseArgsResult::Error;
       cfg.meshing_settings.alpha_cutoff = std::stod(value);
+      cfg.alpha_cutoff_from_cli = true;
     } else if (arg == "--branch-alpha-cutoff") {
       if (!need("--branch-alpha-cutoff"))
         return ParseArgsResult::Error;
       cfg.meshing_settings.branch_alpha_cutoff = std::stod(value);
+      cfg.branch_alpha_cutoff_from_cli = true;
     } else if (arg == "--look-ahead") {
       if (!need("--look-ahead"))
         return ParseArgsResult::Error;
@@ -349,6 +386,7 @@ ParseArgsResult ParseArgs(const int argc, char** argv, CliConfig& cfg, std::vect
       if (!need("--spline-tension"))
         return ParseArgsResult::Error;
       cfg.meshing_settings.spline_tension = std::stof(value);
+      cfg.spline_tension_from_cli = true;
     } else if (arg == "--bark-smooth-iterations") {
       if (!need("--bark-smooth-iterations"))
         return ParseArgsResult::Error;
@@ -492,6 +530,8 @@ json ConfigToJson(const CliConfig& cfg, const std::vector<std::string>& argv_rec
     j["descriptor_pool"].push_back(p.generic_string());
   }
   j["meshing"] = cfg.meshing;
+  j["experiments"] = cfg.experiment_cli_ids;
+  j["all_experiments"] = cfg.all_experiments;
   j["alpha_cutoff"] = cfg.meshing_settings.alpha_cutoff;
   j["branch_alpha_cutoff"] = cfg.meshing_settings.branch_alpha_cutoff;
   j["look_ahead"] = cfg.meshing_settings.look_ahead;
@@ -553,6 +593,45 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
     cfg.project_path = application.GetApplicationInfo().project_path;
   }
 
+  const auto experiments_dir = VolumetricTreeExperimentsDirectoryFromProject(cfg.project_path);
+  const auto available_experiments = LoadVolumetricTreeExperimentsFromDirectory(experiments_dir);
+  if (cfg.list_experiments) {
+    if (available_experiments.empty()) {
+      std::cerr << "No YAML experiments in " << experiments_dir.string() << "\n";
+      return 1;
+    }
+    for (const auto& experiment : available_experiments) {
+      std::cout << experiment.cli_id << '\t' << experiment.display_name << '\t';
+      if (experiment.growth_iterations > 0) {
+        std::cout << "iterations=" << experiment.growth_iterations;
+      } else {
+        std::cout << "years=" << experiment.growth_years;
+      }
+      std::cout << "\tstrands=" << experiment.end_node_strands << "\talpha=" << experiment.alpha_cutoff << '\n';
+    }
+    return 0;
+  }
+
+  std::vector<VolumetricTreeExperiment> selected_experiments;
+  if (cfg.all_experiments) {
+    selected_experiments = available_experiments;
+    if (selected_experiments.empty()) {
+      std::cerr << "No YAML experiments in " << experiments_dir.string() << "\n";
+      return 1;
+    }
+  } else {
+    for (const auto& cli_id : cfg.experiment_cli_ids) {
+      const auto it = std::find_if(available_experiments.begin(), available_experiments.end(),
+                                   [&](const VolumetricTreeExperiment& experiment) { return experiment.cli_id == cli_id; });
+      if (it == available_experiments.end()) {
+        std::cerr << "Unknown experiment '" << cli_id << "'. Use --list-experiments.\n";
+        return 1;
+      }
+      selected_experiments.push_back(*it);
+    }
+  }
+  const bool using_experiments = !selected_experiments.empty();
+
   const auto eco = application.GetLayer<EcoSysLabLayer>();
   if (!eco) {
     std::cerr << "EcoSysLabLayer missing; ensure EcoSysLab package is loaded\n";
@@ -570,8 +649,8 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
     return 1;
   }
 
-  const auto pool = ListBatchTreeDescriptors(cfg.descriptor_dir);
-  if (!cfg.descriptor_from_cli && pool.empty()) {
+  const auto pool = using_experiments ? std::vector<std::filesystem::path>{} : ListBatchTreeDescriptors(cfg.descriptor_dir);
+  if (!using_experiments && !cfg.descriptor_from_cli && pool.empty()) {
     std::cerr << "No .tree descriptors in pool " << cfg.descriptor_dir.string() << "\n";
     return 1;
   }
@@ -592,38 +671,75 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
 
   int failures = 0;
   const std::filesystem::path working_dir = cfg.project_path.parent_path();
+  const int job_count = using_experiments ? static_cast<int>(selected_experiments.size()) : cfg.count;
 
-  for (int job_index = 0; job_index < cfg.count; ++job_index) {
+  for (int job_index = 0; job_index < job_count; ++job_index) {
     const uint32_t job_seed = MixSeed(cfg.master_seed, static_cast<uint32_t>(job_index), 1u);
-    const uint32_t growth_seed = MixSeed(cfg.master_seed, static_cast<uint32_t>(job_index), 2u);
+    uint32_t growth_seed = MixSeed(cfg.master_seed, static_cast<uint32_t>(job_index), 2u);
     const uint32_t subdivision_seed = MixSeed(cfg.master_seed, static_cast<uint32_t>(job_index), 3u);
     std::mt19937 rng(job_seed);
 
+    const VolumetricTreeExperiment* experiment =
+        using_experiments ? &selected_experiments[static_cast<size_t>(job_index)] : nullptr;
+
     std::string descriptor_source = "cli";
     std::filesystem::path descriptor_path = cfg.descriptor;
-    if (!cfg.descriptor_from_cli) {
-      std::uniform_int_distribution<size_t> pick(0, pool.size() - 1);
-      descriptor_path = pool[pick(rng)];
-      descriptor_source = "random";
-    }
-
     std::string years_source = "cli";
     float years = cfg.years;
-    if (!cfg.years_from_cli) {
-      std::uniform_real_distribution<float> years_dist(cfg.years_min, cfg.years_max);
-      years = years_dist(rng);
-      years_source = "random";
-    }
-
+    int growth_iterations = 0;
     std::string strands_source = "cli";
     int end_node_strands = cfg.end_node_strands;
-    if (!cfg.end_node_strands_from_cli) {
-      std::uniform_int_distribution<int> strands_dist(cfg.end_node_strands_min, cfg.end_node_strands_max);
-      end_node_strands = strands_dist(rng);
-      strands_source = "random";
+
+    if (experiment) {
+      descriptor_path = experiment->tree_descriptor_path;
+      descriptor_source = "experiment";
+      if (!cfg.years_from_cli) {
+        years = experiment->growth_years;
+        growth_iterations = experiment->growth_iterations;
+        years_source = "experiment";
+      }
+      if (!cfg.end_node_strands_from_cli) {
+        end_node_strands = experiment->end_node_strands;
+        strands_source = "experiment";
+      }
+      if (!cfg.alpha_cutoff_from_cli) {
+        cfg.meshing_settings.alpha_cutoff = experiment->alpha_cutoff;
+      }
+      if (!cfg.branch_alpha_cutoff_from_cli) {
+        cfg.meshing_settings.branch_alpha_cutoff = experiment->branch_alpha_cutoff;
+      }
+      if (!cfg.spline_tension_from_cli) {
+        cfg.meshing_settings.spline_tension = experiment->spline_tension;
+      }
+      if (!cfg.min_segment_length_from_cli) {
+        cfg.min_segment_length = experiment->min_segment_length;
+      }
+      if (!cfg.max_segment_length_from_cli) {
+        cfg.max_segment_length = experiment->max_segment_length;
+      }
+      if (!cfg.master_seed_from_cli) {
+        growth_seed = static_cast<uint32_t>(experiment->seed);
+      }
+    } else {
+      if (!cfg.descriptor_from_cli) {
+        std::uniform_int_distribution<size_t> pick(0, pool.size() - 1);
+        descriptor_path = pool[pick(rng)];
+        descriptor_source = "random";
+      }
+      if (!cfg.years_from_cli) {
+        std::uniform_real_distribution<float> years_dist(cfg.years_min, cfg.years_max);
+        years = years_dist(rng);
+        years_source = "random";
+      }
+      if (!cfg.end_node_strands_from_cli) {
+        std::uniform_int_distribution<int> strands_dist(cfg.end_node_strands_min, cfg.end_node_strands_max);
+        end_node_strands = strands_dist(rng);
+        strands_source = "random";
+      }
     }
 
-    const std::string job_id = MakeJobFolderName(job_index, descriptor_path, years);
+    const std::string job_id =
+        MakeJobFolderName(job_index, descriptor_path, years, experiment ? experiment->cli_id : std::string{});
     const std::filesystem::path job_dir = cfg.out_dir / job_id;
     std::filesystem::create_directories(job_dir, ec);
 
@@ -637,6 +753,10 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
     job_inputs["descriptor_source"] = descriptor_source;
     job_inputs["years"] = years;
     job_inputs["years_source"] = years_source;
+    job_inputs["growth_iterations"] = growth_iterations;
+    if (experiment) {
+      job_inputs["experiment"] = experiment->cli_id;
+    }
     job_inputs["end_node_strands"] = end_node_strands;
     job_inputs["end_node_strands_source"] = strands_source;
     job_inputs["min_segment_length"] = cfg.min_segment_length;
@@ -664,9 +784,12 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
       }
 
       Entity tree_entity{};
-      if (!BeginBatchTreeGrowth(descriptor, years, static_cast<int>(growth_seed), end_node_strands, tree_entity,
-                                &error)) {
+      if (!BeginBatchTreeGrowth(descriptor, years, growth_iterations, static_cast<int>(growth_seed), end_node_strands,
+                                tree_entity, &error, experiment)) {
         throw std::runtime_error(error.empty() ? "BeginBatchTreeGrowth failed" : error);
+      }
+      if (experiment) {
+        ApplyTreeBatchMeshingSettings(cfg.meshing_settings);
       }
       PumpUntilGrowthDone(application, *eco);
 
@@ -683,29 +806,17 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
       init.root_transform = application.GetActiveScene()->GetDataComponent<GlobalTransform>(tree_entity);
       init.meshing_type = MeshingType::KineticVoronoi;
 
-      const auto strand_tree_path = job_dir / (job_id + ".strandtree");
-      const auto job_path = job_dir / (job_id + ".job.txt");
-      const auto log_path = job_dir / (job_id + ".log.txt");
-      // Worker writes timestamped meshing_statistics_*.csv (+ event_list) into this job folder.
       const auto stats_csv_base = job_dir / "meshing_statistics.csv";
       job_inputs["meshing_statistics_base"] = stats_csv_base.generic_string();
       std::shared_ptr<DynamicStrands> dynamic_strands;
-      if (!ExportBatchStrandTreeJob(strand_model, init, static_cast<int>(subdivision_seed),
-                                    "TreeBatchApp " + job_id, job_id, strand_tree_path, job_path, stats_csv_base,
-                                    log_path, cfg.mesh_workers, dynamic_strands, input_hash, &error)) {
-        throw std::runtime_error(error.empty() ? "ExportBatchStrandTreeJob failed" : error);
+      if (!RunBatchKineticMeshing(strand_model, init, static_cast<int>(subdivision_seed), "TreeBatchApp " + job_id,
+                                  job_id, stats_csv_base, cfg.mesh_workers, dynamic_strands, input_hash, &error)) {
+        throw std::runtime_error(error.empty() ? "RunBatchKineticMeshing failed" : error);
       }
       job_inputs["input_hash"] = input_hash;
-      job_inputs["strand_tree"] = strand_tree_path.generic_string();
-      job_inputs["job_path"] = job_path.generic_string();
 
       mesh_buffer_bin = working_dir / "MeshBuffers" / (input_hash + ".bin");
       job_inputs["mesh_buffer"] = mesh_buffer_bin.generic_string();
-
-      int exit_code = 0;
-      if (!RunBatchMeshingWorker(job_path, log_path, working_dir, &exit_code, &error)) {
-        throw std::runtime_error(error.empty() ? "Meshing worker failed" : error);
-      }
 
       if (!ExportBatchObjs(dynamic_strands, mesh_buffer_bin, job_dir, cfg.obj, &error)) {
         throw std::runtime_error(error.empty() ? "OBJ export failed" : error);
@@ -749,7 +860,7 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
 
   stats_summary.flush();
 
-  std::cout << "TreeBatchApp finished: " << (cfg.count - failures) << "/" << cfg.count << " succeeded. Out: "
+  std::cout << "TreeBatchApp finished: " << (job_count - failures) << "/" << job_count << " succeeded. Out: "
             << cfg.out_dir.string() << "\n";
   return failures == 0 ? 0 : 2;
 }

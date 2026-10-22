@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <random>
 #include <thread>
 
 #include "Application.hpp"
@@ -10,12 +11,14 @@
 #include "BufferExporter.hpp"
 #include "Climate.hpp"
 #include "DsKineticVoronoiMeshing.hpp"
+#include "DsMaterials.hpp"
 #include "EcoSysLabLayer.hpp"
 #include "EcoSysLabPaths.hpp"
 #include "KineticMeshCachePipeline.hpp"
 #include "ProjectManager.hpp"
 #include "Scene.hpp"
 #include "Soil.hpp"
+#include "VolumetricTreeExperiment.hpp"
 #include "kinDS/kinDS/MeshingBuffer.hpp"
 #include "kinDS/kinDS/ObjExporter.hpp"
 
@@ -150,9 +153,10 @@ std::vector<std::filesystem::path> eco_sys_lab_package::ListBatchTreeDescriptors
 }
 
 bool eco_sys_lab_package::BeginBatchTreeGrowth(const std::shared_ptr<TreeDescriptor>& descriptor,
-                                               const float growth_years, const int growth_seed,
-                                               const int end_node_strands, Entity& out_tree_entity,
-                                               std::string* error_message) {
+                                               const float growth_years, const int growth_iterations,
+                                               const int growth_seed, const int end_node_strands,
+                                               Entity& out_tree_entity, std::string* error_message,
+                                               const VolumetricTreeExperiment* experiment) {
   const auto scene = ApplicationContext::Get().GetActiveScene();
   const auto layer = ApplicationContext::Get().GetLayer<EcoSysLabLayer>();
   if (!scene || !layer) {
@@ -173,9 +177,9 @@ bool eco_sys_lab_package::BeginBatchTreeGrowth(const std::shared_ptr<TreeDescrip
     }
     return false;
   }
-  if (growth_years <= 0.f) {
+  if (growth_iterations <= 0 && growth_years <= 0.f) {
     if (error_message) {
-      *error_message = "growth_years must be > 0";
+      *error_message = "growth_years or growth_iterations must be > 0";
     }
     return false;
   }
@@ -207,14 +211,23 @@ bool eco_sys_lab_package::BeginBatchTreeGrowth(const std::shared_ptr<TreeDescrip
   tree->tree_descriptor_ref = descriptor;
   tree->shoot_model.seed = growth_seed;
   tree->shoot_strand_model.seed = growth_seed;
-  tree->strand_model_parameters.end_node_strands = end_node_strands;
   tree->strand_model_parameters.strands_along_branch = 0;
+  if (experiment) {
+    ApplyVolumetricTreeStrandPreset(*experiment, tree);
+  }
+  tree->strand_model_parameters.end_node_strands = end_node_strands;
 
   layer->StopAutoGrow();
   layer->SetOnAutoGrowFinished({});
-  layer->StartAutoGrow(growth_years);
-  EVOENGINE_LOG("TreeBatch: growing " << growth_years << " years (seed=" << growth_seed
-                                      << ", end_node_strands=" << end_node_strands << ")");
+  if (growth_iterations > 0) {
+    layer->StartAutoGrowIterations(growth_iterations);
+    EVOENGINE_LOG("TreeBatch: growing " << growth_iterations << " iterations (seed=" << growth_seed
+                                        << ", end_node_strands=" << end_node_strands << ")");
+  } else {
+    layer->StartAutoGrow(growth_years);
+    EVOENGINE_LOG("TreeBatch: growing " << growth_years << " years (seed=" << growth_seed
+                                        << ", end_node_strands=" << end_node_strands << ")");
+  }
   return true;
 }
 
@@ -248,6 +261,105 @@ bool eco_sys_lab_package::FinishBatchTreeGrowth(const Entity& tree_entity, Stran
     return false;
   }
   return true;
+}
+
+bool eco_sys_lab_package::RunBatchKineticMeshing(
+    StrandModel& strand_model, DynamicStrandsInitializeParameters initialize_parameters, const int subdivision_seed,
+    const std::string& description, const std::string& experiment_tag, const std::filesystem::path& stats_csv_path,
+    const int mesh_workers, std::shared_ptr<DynamicStrands>& out_dynamic_strands, std::string& out_input_hash,
+    std::string* error_message) {
+  initialize_parameters.meshing_type = MeshingType::KineticVoronoi;
+  out_dynamic_strands.reset();
+  out_input_hash.clear();
+
+  auto& ms = DsKineticVoronoiMeshing::meshing_settings;
+  const bool previous_dry_run = ms.dry_run_strand_tree_only;
+  const bool previous_debug_export = ms.debug_export_meshes;
+  const bool previous_skip_load = ms.cache_hit_skip_load;
+  const bool previous_override = ms.override_meshing_buffer;
+  const size_t previous_workers = ms.kinds_parallel_for_workers;
+  const auto previous_stats_csv = ms.meshing_statistics_csv_path;
+  const auto previous_experiment_name = ms.meshing_statistics_experiment_name;
+  const auto previous_description = ms.meshing_buffer_description;
+
+  const auto restore = [&]() {
+    ms.dry_run_strand_tree_only = previous_dry_run;
+    ms.debug_export_meshes = previous_debug_export;
+    ms.cache_hit_skip_load = previous_skip_load;
+    ms.override_meshing_buffer = previous_override;
+    ms.kinds_parallel_for_workers = previous_workers;
+    ms.meshing_statistics_csv_path = previous_stats_csv;
+    ms.meshing_statistics_experiment_name = previous_experiment_name;
+    ms.meshing_buffer_description = previous_description;
+  };
+
+  try {
+    ms.dry_run_strand_tree_only = false;
+    ms.debug_export_meshes = false;
+    ms.cache_hit_skip_load = false;
+    // Match the old worker's force_remesh-when-collecting-stats so CSV rows are written.
+    ms.override_meshing_buffer = ms.collect_meshing_statistics;
+    ms.kinds_parallel_for_workers = static_cast<size_t>(std::max(1, mesh_workers));
+    ms.meshing_statistics_csv_path = stats_csv_path;
+    ms.meshing_statistics_experiment_name = experiment_tag;
+    ms.meshing_buffer_description = description;
+
+    if (!stats_csv_path.empty()) {
+      std::error_code ec;
+      std::filesystem::create_directories(stats_csv_path.parent_path(), ec);
+    }
+
+    EVOENGINE_LOG("TreeBatch: meshing " << experiment_tag << " in-process (workers=" << std::max(1, mesh_workers)
+                                        << ", collect_stats=" << (ms.collect_meshing_statistics ? 1 : 0) << ")...");
+
+    DsMaterials materials;
+    auto dynamic_strands = std::make_shared<DynamicStrands>(materials);
+    dynamic_strands->InitMeshingAlgorithm(MeshingType::KineticVoronoi);
+
+    auto strand_model_strand_group = strand_model.strand_model_skeleton.data.strand_group;
+    std::mt19937 random_engine(static_cast<uint32_t>(subdivision_seed));
+    DtsStrandGroup randomly_subdivided_strand_group{};
+    DtsStrandGroup uniformly_subdivided_strand_group{};
+    dynamic_strands->InitializeData(random_engine, initialize_parameters, strand_model.strand_model_skeleton,
+                                    strand_model_strand_group, randomly_subdivided_strand_group,
+                                    uniformly_subdivided_strand_group);
+
+    auto* meshing = dynamic_strands->kinetic_voronoi_meshing.get();
+    if (!meshing || !meshing->last_meshing_succeeded_) {
+      restore();
+      if (error_message) {
+        *error_message = "Kinetic meshing failed";
+      }
+      return false;
+    }
+    if (meshing->last_meshing_input_hash_.empty()) {
+      restore();
+      if (error_message) {
+        *error_message = "Kinetic meshing produced no input hash";
+      }
+      return false;
+    }
+
+    out_input_hash = meshing->last_meshing_input_hash_;
+    out_dynamic_strands = std::move(dynamic_strands);
+    EVOENGINE_LOG("TreeBatch: meshing finished (hash=" << out_input_hash << ")");
+    restore();
+    return true;
+  } catch (const std::exception& ex) {
+    restore();
+    if (error_message) {
+      *error_message = std::string("RunBatchKineticMeshing failed: ") + ex.what();
+    }
+    EVOENGINE_ERROR("RunBatchKineticMeshing failed (" << ex.what() << ").");
+    return false;
+  } catch (...) {
+    restore();
+    if (error_message) {
+      *error_message = "RunBatchKineticMeshing failed (unknown exception)";
+    }
+    EVOENGINE_ERROR("RunBatchKineticMeshing failed (unknown exception).");
+    return false;
+  }
 }
 
 bool eco_sys_lab_package::ExportBatchStrandTreeJob(

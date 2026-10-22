@@ -94,6 +94,13 @@ constexpr uint32_t kMeshingBufferVersion = kinDS::meshingBufferVersion();
 
 constexpr int kColorNeighborConnectivity = 4;
 
+std::filesystem::path ResolvedMeshingStatisticsCsvPath() {
+  if (!DsKineticVoronoiMeshing::meshing_settings.meshing_statistics_csv_path.empty()) {
+    return DsKineticVoronoiMeshing::meshing_settings.meshing_statistics_csv_path;
+  }
+  return EcoSysLabMetadataPath("meshing_statistics.csv");
+}
+
 std::function<void(size_t, std::function<void(size_t)>)> MakeKineticParallelFor() {
   const size_t workers = DsKineticVoronoiMeshing::meshing_settings.kinds_parallel_for_workers;
   return [workers](size_t count, std::function<void(size_t)> func) {
@@ -3308,7 +3315,7 @@ bool DsKineticVoronoiMeshing::EnsureCpuMeshletsFromGpu() {
     tree_mesher_ = std::make_shared<kinDS::TreeMesher>(*strand_tree, MakeKineticParallelFor());
     tree_mesher_->getSettings().transform_mesh_at_construction = true;
     tree_mesher_->getSettings().mesh_cap_at_start = true;
-    tree_mesher_->getSettings().meshing_statistics_csv_path = EcoSysLabMetadataPath("meshing_statistics.csv");
+    tree_mesher_->getSettings().meshing_statistics_csv_path = ResolvedMeshingStatisticsCsvPath();
   }
 
   GlobalTransform inv_root;
@@ -4744,7 +4751,7 @@ void DsKineticVoronoiMeshing::WriteMeshingFailureStatistics(const std::string& f
         if (const auto* demo_owners = scene->UnsafeGetPrivateComponentOwnersList<DynamicStrandsDemo>()) {
           for (const Entity& entity : *demo_owners) {
             if (const auto demo = scene->GetOrSetPrivateComponent<DynamicStrandsDemo>(entity).lock()) {
-              experiment_tag = DynamicStrandsDemo::DemoTypeExportFolderName(demo->demo_type);
+              experiment_tag = demo->ActiveExperimentExportFolderName();
               break;
             }
           }
@@ -4783,7 +4790,7 @@ void DsKineticVoronoiMeshing::WriteMeshingFailureStatistics(const std::string& f
   failure_stats.setTotalsFailure(failure_message);
   failure_stats.setFilenameExperimentTag(std::move(experiment_tag));
   failure_stats.writeCsv(tree_mesher_ ? tree_mesher_->getSettings().meshing_statistics_csv_path
-                                      : EcoSysLabMetadataPath("meshing_statistics.csv"));
+                                      : ResolvedMeshingStatisticsCsvPath());
   meshing_settings.meshing_statistics_experiment_name.clear();
 }
 
@@ -4917,7 +4924,7 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
     tree_mesher_->getSettings().defer_meshing_statistics_write = meshing_settings.collect_meshing_statistics;
     tree_mesher_->getSettings().flush_meshing_statistics_each_section =
         meshing_settings.collect_meshing_statistics && meshing_settings.flush_meshing_statistics_each_section;
-    tree_mesher_->getSettings().meshing_statistics_csv_path = EcoSysLabMetadataPath("meshing_statistics.csv");
+    tree_mesher_->getSettings().meshing_statistics_csv_path = ResolvedMeshingStatisticsCsvPath();
     {
       std::string experiment_tag = meshing_settings.meshing_statistics_experiment_name;
       std::replace(experiment_tag.begin(), experiment_tag.end(), ' ', '_');
@@ -5226,7 +5233,7 @@ void DsKineticVoronoiMeshing::PrepareSegmentMeshletsForGpu(
             if (const auto* demo_owners = scene->UnsafeGetPrivateComponentOwnersList<DynamicStrandsDemo>()) {
               for (const Entity& entity : *demo_owners) {
                 if (const auto demo = scene->GetOrSetPrivateComponent<DynamicStrandsDemo>(entity).lock()) {
-                  experiment_tag = DynamicStrandsDemo::DemoTypeExportFolderName(demo->demo_type);
+                  experiment_tag = demo->ActiveExperimentExportFolderName();
                   break;
                 }
               }

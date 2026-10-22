@@ -46,7 +46,7 @@ bool WantsHelpOnly(const int argc, char** argv) {
 void PrintUsage() {
   std::cerr
       << "Usage: TreeBatchApp <options>\n"
-      << "  Headless EcoSysLab batch: grow trees, Kinetic Voronoi mesh via KineticMeshPrecomputeApp, export OBJs.\n"
+      << "  Headless EcoSysLab batch: grow trees, Kinetic Voronoi mesh in-process, export OBJs.\n"
       << "  With no arguments (or --help): print this message and exit; nothing is grown or meshed.\n"
       << "\n"
       << "Modes (growth sampling)\n"
@@ -80,11 +80,21 @@ void PrintUsage() {
       << "  --bark-smooth-iterations --bark-smooth-strength [--no-]bark-smooth-lock-boundary\n"
       << "  [--no-]bark-smooth-uvs [--bark-subdivide] [--no-]collect-meshing-statistics\n"
       << "  --mesh-workers N  --export-obj / --no-export-obj\n"
+      << "  --experiment <cli_id>  (repeatable; load Assets/VolumetricExperiments/*.yml)\n"
+      << "  --all-experiments      --list-experiments\n"
       << "  --help\n"
+      << "\n"
+      << "YAML experiments (Assets/VolumetricExperiments/*.yml)\n"
+      << "  --experiment / --all-experiments grow and mesh the same configs as the editor buttons.\n"
+      << "  CLI --years / --end-node-strands / --alpha-cutoff / --seed override YAML when set.\n"
+      << "  --count is ignored while experiments are selected (one job per listed config).\n"
       << "\n"
       << "Examples\n"
       << "  TreeBatchApp --test --count 1 --seed 0\n"
-      << "  TreeBatchApp --count 10 --seed 42 --out D:/batch/run1\n";
+      << "  TreeBatchApp --count 10 --seed 42 --out D:/batch/run1\n"
+      << "  TreeBatchApp --experiment OakThickStump100\n"
+      << "  TreeBatchApp --all-experiments --out D:/batch/experiments\n"
+      << "  TreeBatchApp --list-experiments\n";
 }
 }  // namespace
 

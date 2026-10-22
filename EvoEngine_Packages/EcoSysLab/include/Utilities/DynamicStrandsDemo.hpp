@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 #include "DynamicStrands.hpp"
 #include "DynamicTreeSkeleton.hpp"
@@ -72,24 +73,7 @@ class DynamicStrandsDemo : public IPrivateComponent {
     TreeCollision,       ///< Demonstrates tree collisions.
     TreeBreak,           ///< Demonstrates tree breaking physics.
     Fungus,              ///< Fungus / Woodstock demos.
-    SmallTrunk,          ///< Grow Oak_trunk (4 years) then run volumetric meshing.
-    NormalTrunk,         ///< Grow Oak_trunk (8 years) then run volumetric meshing.
-    StockyTrunk,         ///< Grow Oak_trunk_stocky (seed 42) then run volumetric meshing.
-    OakThickStump,       ///< Grow Oak (15 iterations, default seed); 100 end strands, alpha cutoffs 5, tension 1.
-    OakThickStump200,    ///< Same as OakThickStump but 200 end strands/branch.
-    OakThickStump300,    ///< Same as OakThickStump but 300 end strands/branch.
-    OakThickStump400,    ///< Same as OakThickStump but 400 end strands/branch.
-    OakTwoYearSparse,    ///< Grow Oak for 2 years; 10 end strands/branch, alpha cutoffs 5, tension 1.
-    OakTwoYear20,        ///< Grow Oak for 2 years; 20 end strands/branch.
-    OakTwoYear50,        ///< Grow Oak for 2 years; 50 end strands/branch.
-    OakTwoYear100,       ///< Grow Oak for 2 years; 100 end strands/branch.
-    OakThreeYear4,       ///< Grow Oak for 3 years; 4 end strands/branch.
-    OakThreeYear10,      ///< Grow Oak for 3 years; 10 end strands/branch.
-    OakThreeYear20,      ///< Grow Oak for 3 years; 20 end strands/branch.
-    OakThreeYear50,      ///< Grow Oak for 3 years; 50 end strands/branch.
-    OakFourYearSparse,   ///< Grow Oak for 4 years; 4 end strands/branch, alpha cutoffs 5, tension 1.
-    OakSixYearSparse,    ///< Grow Oak for 6 years; 4 end strands/branch, alpha cutoffs 5, tension 1.
-    OakEightYearSparse,  ///< Grow Oak for 8 years; 4 end strands/branch, alpha cutoffs 5, tension 1.
+    VolumetricTree,      ///< Grow a tree from Assets/VolumetricExperiments/*.yml, then volumetric mesh.
     LogCut,              ///< Volumetric log cut + board-style pivot break simulation.
     LogBreakComparison,  ///< Log-cut style volumetric log without intersection meshes; 1600 strands for Log-break
                          ///< comparison.
@@ -134,8 +118,10 @@ class DynamicStrandsDemo : public IPrivateComponent {
 
   /// @brief Description applied when tree-growth demos call InitializeFromTree.
   std::string pending_meshing_buffer_description;
-  /// @brief Experiment started by @ref StartVolumetricTreeExperiment (avoids DemoType collisions).
-  VolumetricTreeExperimentId pending_volumetric_experiment_id_ = VolumetricTreeExperimentId::Count;
+  /// @brief Experiment started by @ref StartVolumetricTreeExperiment (cli_id from YAML config).
+  std::string pending_volumetric_experiment_cli_id_;
+  /// @brief Display name for export folders while @ref demo_type is @c VolumetricTree.
+  std::string pending_volumetric_experiment_display_name_;
 
   /// @brief True after EcoSysLab auto-grow has been requested for the current tree-growth demo.
   bool tree_auto_grow_started_ = false;
@@ -163,6 +149,8 @@ class DynamicStrandsDemo : public IPrivateComponent {
 
   /// Folder name under PhysicsDemoExports for the current @ref demo_type.
   [[nodiscard]] static const char* DemoTypeExportFolderName(DemoType type);
+  /// YAML experiment display name when @ref demo_type is @c VolumetricTree, otherwise @ref DemoTypeExportFolderName.
+  [[nodiscard]] const char* ActiveExperimentExportFolderName() const;
 
   /**
    * @brief Updates the physics simulation and demo state.

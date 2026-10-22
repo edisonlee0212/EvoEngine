@@ -148,6 +148,8 @@ class DsKineticVoronoiMeshing : public DsMeshing {
     /// When non-empty, used as the meshing-statistics CSV experiment tag (spaces → underscores at write).
     /// When empty, the active DynamicStrandsDemo type name is used instead.
     std::string meshing_statistics_experiment_name;
+    /// When non-empty, kinDS writes meshing statistics here instead of Metadata/meshing_statistics.csv.
+    std::filesystem::path meshing_statistics_csv_path;
     /// When true, attempt to repair empty meshlets after boundary intersection (@ref TreeMesher::fixFailedSegments).
     bool intersection_boundary_fix_missing_meshes = false;
     /// When true, failed intersections keep the uncut meshlet; when false, replace with an empty mesh.

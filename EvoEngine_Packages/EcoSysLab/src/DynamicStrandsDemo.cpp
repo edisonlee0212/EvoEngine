@@ -44,58 +44,6 @@ namespace {
 constexpr float kLogExperimentPivotDuration = 60.f;
 constexpr float kLogExperimentMaxBreakAngle = glm::pi<float>() * 0.5f;
 
-DynamicStrandsDemo::DemoType DemoTypeForExperiment(const VolumetricTreeExperimentId id) {
-  switch (id) {
-    case VolumetricTreeExperimentId::SmallTrunk:
-    case VolumetricTreeExperimentId::SmallTrunkAlpha1e9:
-      return DynamicStrandsDemo::DemoType::SmallTrunk;
-    case VolumetricTreeExperimentId::NormalTrunk:
-      return DynamicStrandsDemo::DemoType::NormalTrunk;
-    case VolumetricTreeExperimentId::StockyTrunk:
-      return DynamicStrandsDemo::DemoType::StockyTrunk;
-    case VolumetricTreeExperimentId::OakThickStump100:
-    case VolumetricTreeExperimentId::OakThickStump100Alpha10:
-    case VolumetricTreeExperimentId::OakThickStump100Alpha20:
-      return DynamicStrandsDemo::DemoType::OakThickStump;
-    case VolumetricTreeExperimentId::OakThickStump200:
-    case VolumetricTreeExperimentId::OakThickStump200Alpha10:
-    case VolumetricTreeExperimentId::OakThickStump200Alpha20:
-      return DynamicStrandsDemo::DemoType::OakThickStump200;
-    case VolumetricTreeExperimentId::OakThickStump300:
-    case VolumetricTreeExperimentId::OakThickStump300Alpha10:
-    case VolumetricTreeExperimentId::OakThickStump300Alpha20:
-      return DynamicStrandsDemo::DemoType::OakThickStump300;
-    case VolumetricTreeExperimentId::OakThickStump400:
-    case VolumetricTreeExperimentId::OakThickStump400Alpha10:
-    case VolumetricTreeExperimentId::OakThickStump400Alpha20:
-      return DynamicStrandsDemo::DemoType::OakThickStump400;
-    case VolumetricTreeExperimentId::OakTwoYearSparse:
-      return DynamicStrandsDemo::DemoType::OakTwoYearSparse;
-    case VolumetricTreeExperimentId::OakTwoYear20:
-      return DynamicStrandsDemo::DemoType::OakTwoYear20;
-    case VolumetricTreeExperimentId::OakTwoYear50:
-      return DynamicStrandsDemo::DemoType::OakTwoYear50;
-    case VolumetricTreeExperimentId::OakTwoYear100:
-      return DynamicStrandsDemo::DemoType::OakTwoYear100;
-    case VolumetricTreeExperimentId::OakThreeYear4:
-      return DynamicStrandsDemo::DemoType::OakThreeYear4;
-    case VolumetricTreeExperimentId::OakThreeYear10:
-      return DynamicStrandsDemo::DemoType::OakThreeYear10;
-    case VolumetricTreeExperimentId::OakThreeYear20:
-      return DynamicStrandsDemo::DemoType::OakThreeYear20;
-    case VolumetricTreeExperimentId::OakThreeYear50:
-      return DynamicStrandsDemo::DemoType::OakThreeYear50;
-    case VolumetricTreeExperimentId::OakFourYearSparse:
-      return DynamicStrandsDemo::DemoType::OakFourYearSparse;
-    case VolumetricTreeExperimentId::OakSixYearSparse:
-      return DynamicStrandsDemo::DemoType::OakSixYearSparse;
-    case VolumetricTreeExperimentId::OakEightYearSparse:
-      return DynamicStrandsDemo::DemoType::OakEightYearSparse;
-    default:
-      return DynamicStrandsDemo::DemoType::Empty;
-  }
-}
-
 std::string MakeAutomatedExportTimestamp() {
   const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
   std::tm local_tm{};
@@ -341,7 +289,8 @@ void DynamicStrandsDemo::StartVolumetricTreeExperiment(const VolumetricTreeExper
     demo_type = DemoType::Empty;
     demo_status = DemoStatus::Idle;
     tree_auto_grow_started_ = false;
-    pending_volumetric_experiment_id_ = VolumetricTreeExperimentId::Count;
+    pending_volumetric_experiment_cli_id_.clear();
+    pending_volumetric_experiment_display_name_.clear();
     return;
   }
 
@@ -354,9 +303,10 @@ void DynamicStrandsDemo::StartVolumetricTreeExperiment(const VolumetricTreeExper
   const auto dts = scene->GetOrSetPrivateComponent<DynamicTreeStrands>(owner).lock();
   dts->prescribed_subdivisions_by_strand.clear();
   ResetEnvironment();
-  demo_type = DemoTypeForExperiment(experiment.id);
+  demo_type = DemoType::VolumetricTree;
   demo_status = DemoStatus::TreeGrowth;
-  pending_volumetric_experiment_id_ = experiment.id;
+  pending_volumetric_experiment_cli_id_ = experiment.cli_id;
+  pending_volumetric_experiment_display_name_ = experiment.display_name;
   pending_meshing_buffer_description = experiment.meshing_buffer_description;
   DsKineticVoronoiMeshing::render_settings.segment_meshlet_render_parameters.fracture_distance = 0.f;
   const auto tree_entity = scene->CreateEntity("Tree");
@@ -386,7 +336,7 @@ void DynamicStrandsDemo::StartVolumetricTreeExperiment(const VolumetricTreeExper
 }
 
 void DynamicStrandsDemo::StartPrecomputedExperiment(const PrecomputedExperimentAssets& assets) {
-  const VolumetricTreeExperiment* experiment = FindVolumetricTreeExperiment(assets.cli_id.c_str());
+  const VolumetricTreeExperiment* experiment = FindVolumetricTreeExperiment(assets.cli_id);
   if (!experiment) {
     EVOENGINE_ERROR("Precomputed experiment: unknown cli_id " << assets.cli_id);
     return;
@@ -489,16 +439,7 @@ void DynamicStrandsDemo::TryFinishTreeGrowthAndStartMeshing() {
   const auto tree = scene->GetOrSetPrivateComponent<Tree>(tree_entity).lock();
   // Tree-descriptor demos mesh into PhysicsDemo's DynamicTreeStrands (not a DTS on the Tree entity).
   const auto dts = scene->GetOrSetPrivateComponent<DynamicTreeStrands>(GetOwner()).lock();
-  const VolumetricTreeExperiment* experiment = FindVolumetricTreeExperiment(pending_volumetric_experiment_id_);
-  if (!experiment) {
-    for (const auto& candidate : GetVolumetricTreeExperiments()) {
-      if (DemoTypeForExperiment(candidate.id) == demo_type) {
-        experiment = &candidate;
-        break;
-      }
-    }
-  }
-  pending_volumetric_experiment_id_ = VolumetricTreeExperimentId::Count;
+  const VolumetricTreeExperiment* experiment = FindVolumetricTreeExperiment(pending_volumetric_experiment_cli_id_);
   if (experiment) {
     ApplyVolumetricTreeStrandPreset(*experiment, tree);
     ApplyVolumetricTreePhysicsPreset(physics_parameters);
@@ -1141,7 +1082,8 @@ void DynamicStrandsDemo::ResetEnvironment() {
   eco_sys_lab_layer->ResetAllTrees(tree_entities);
   tree_auto_grow_started_ = false;
   pending_meshing_buffer_description.clear();
-  pending_volumetric_experiment_id_ = VolumetricTreeExperimentId::Count;
+  pending_volumetric_experiment_cli_id_.clear();
+  pending_volumetric_experiment_display_name_.clear();
   pending_precomputed_cli_id_.clear();
   pending_precomputed_strand_tree_.clear();
   pending_precomputed_mesh_bin_.clear();
@@ -1181,10 +1123,8 @@ void DynamicStrandsDemo::RunBoardExperimentSetup(const std::shared_ptr<DynamicTr
 
 bool DynamicStrandsDemo::DrawVolumetricMeshingUi() {
   if (demo_type != DemoType::Empty) {
-    const char* experiment_name = DemoTypeExportFolderName(demo_type);
-    if (const VolumetricTreeExperiment* experiment = FindVolumetricTreeExperiment(pending_volumetric_experiment_id_)) {
-      experiment_name = experiment->display_name;
-    } else if (!alpha_sweep_experiment_name_.empty()) {
+    const char* experiment_name = ActiveExperimentExportFolderName();
+    if (!alpha_sweep_experiment_name_.empty() && pending_volumetric_experiment_display_name_.empty()) {
       experiment_name = alpha_sweep_experiment_name_.c_str();
     }
     ImGui::Text(
@@ -1455,21 +1395,28 @@ bool DynamicStrandsDemo::DrawVolumetricMeshingUi() {
     }
 
     const auto& volumetric_experiments = GetVolumetricTreeExperiments();
+    if (volumetric_experiments.empty()) {
+      ImGui::TextWrapped("No growth experiments in Assets/%s (add *.yml files).",
+                         kVolumetricTreeExperimentsAssetFolder);
+    }
     for (const auto& experiment : volumetric_experiments) {
-      if (ImGui::Button(experiment.display_name)) {
+      const std::string label = experiment.display_name + "##" + experiment.cli_id;
+      if (ImGui::Button(label.c_str())) {
         StartVolumetricTreeExperiment(experiment);
       }
       if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", experiment.tooltip);
+        ImGui::SetTooltip("%s", experiment.tooltip.c_str());
       }
     }
 
     if (ImGui::Button("Small Trunk alpha sweep")) {
-      const VolumetricTreeExperiment* base = FindVolumetricTreeExperiment(VolumetricTreeExperimentId::SmallTrunk);
+      const VolumetricTreeExperiment* base = FindVolumetricTreeExperiment(kSmallTrunkExperimentCliId);
       if (base) {
         if (const auto tree_descriptor = LoadRequiredTreeDescriptor(*base)) {
           ResetEnvironment();
-          demo_type = DemoType::SmallTrunk;
+          demo_type = DemoType::VolumetricTree;
+          pending_volumetric_experiment_cli_id_ = base->cli_id;
+          pending_volumetric_experiment_display_name_ = base->display_name;
           demo_status = DemoStatus::TreeGrowth;
           alpha_sweep_ = {2500.0, 900.0, 400.0, 100.0, 25.0, 9.0, 4.0, 1.0};
           alpha_sweep_experiment_name_ = "Small_Trunk";
@@ -1505,11 +1452,13 @@ bool DynamicStrandsDemo::DrawVolumetricMeshingUi() {
     }
 
     if (ImGui::Button("Oak thick stump alpha sweep")) {
-      const VolumetricTreeExperiment* base = FindVolumetricTreeExperiment(VolumetricTreeExperimentId::OakThickStump100);
+      const VolumetricTreeExperiment* base = FindVolumetricTreeExperiment(kOakThickStump100ExperimentCliId);
       if (base) {
         if (const auto tree_descriptor = LoadRequiredTreeDescriptor(*base)) {
           ResetEnvironment();
-          demo_type = DemoType::OakThickStump;
+          demo_type = DemoType::VolumetricTree;
+          pending_volumetric_experiment_cli_id_ = base->cli_id;
+          pending_volumetric_experiment_display_name_ = base->display_name;
           demo_status = DemoStatus::TreeGrowth;
           alpha_sweep_ = {2500.0, 900.0, 400.0, 100.0, 25.0, 9.0, 4.0, 1.0};
           alpha_sweep_experiment_name_ = "Oak_thick_stump";
@@ -1545,11 +1494,13 @@ bool DynamicStrandsDemo::DrawVolumetricMeshingUi() {
     }
 
     if (ImGui::Button("Small Trunk alpha-hull fractal")) {
-      const VolumetricTreeExperiment* base = FindVolumetricTreeExperiment(VolumetricTreeExperimentId::SmallTrunk);
+      const VolumetricTreeExperiment* base = FindVolumetricTreeExperiment(kSmallTrunkExperimentCliId);
       if (base) {
         if (const auto tree_descriptor = LoadRequiredTreeDescriptor(*base)) {
           ResetEnvironment();
-          demo_type = DemoType::SmallTrunk;
+          demo_type = DemoType::VolumetricTree;
+          pending_volumetric_experiment_cli_id_ = base->cli_id;
+          pending_volumetric_experiment_display_name_ = base->display_name;
           demo_status = DemoStatus::TreeGrowth;
           alpha_sweep_ = {2500.0, 900.0, 400.0, 100.0, 25.0, 9.0, 4.0, 1.0};
           alpha_sweep_experiment_name_ = "Small_Trunk";
@@ -1588,11 +1539,13 @@ bool DynamicStrandsDemo::DrawVolumetricMeshingUi() {
     }
 
     if (ImGui::Button("Oak thick stump alpha-hull fractal")) {
-      const VolumetricTreeExperiment* base = FindVolumetricTreeExperiment(VolumetricTreeExperimentId::OakThickStump100);
+      const VolumetricTreeExperiment* base = FindVolumetricTreeExperiment(kOakThickStump100ExperimentCliId);
       if (base) {
         if (const auto tree_descriptor = LoadRequiredTreeDescriptor(*base)) {
           ResetEnvironment();
-          demo_type = DemoType::OakThickStump;
+          demo_type = DemoType::VolumetricTree;
+          pending_volumetric_experiment_cli_id_ = base->cli_id;
+          pending_volumetric_experiment_display_name_ = base->display_name;
           demo_status = DemoStatus::TreeGrowth;
           alpha_sweep_ = {2500.0, 900.0, 400.0, 100.0, 25.0, 9.0, 4.0, 1.0};
           alpha_sweep_experiment_name_ = "Oak_thick_stump";
@@ -1696,7 +1649,8 @@ void DynamicStrandsDemo::DrawVolumetricPrecomputeUi() {
 
   for (size_t i = 0; i < experiments.size(); ++i) {
     bool selected = precompute_selected_[i] != 0;
-    if (ImGui::Checkbox(experiments[i].display_name, &selected)) {
+    const std::string label = experiments[i].display_name + "##precompute_" + experiments[i].cli_id;
+    if (ImGui::Checkbox(label.c_str(), &selected)) {
       precompute_selected_[i] = selected ? 1 : 0;
     }
   }
@@ -1873,7 +1827,7 @@ void DynamicStrandsDemo::StartPrecomputeGrowth(const size_t job_index) {
     return;
   }
   auto& job = precompute_jobs_[job_index];
-  const VolumetricTreeExperiment* experiment = FindVolumetricTreeExperiment(job.experiment_cli_id.c_str());
+  const VolumetricTreeExperiment* experiment = FindVolumetricTreeExperiment(job.experiment_cli_id);
   if (!experiment) {
     EVOENGINE_ERROR("Precompute: unknown experiment " << job.experiment_cli_id);
     job.status = PrecomputeJobStatus::Failed;
@@ -1934,7 +1888,7 @@ void DynamicStrandsDemo::FinishPrecomputeGrowthAndSpawnWorker() {
   }
 
   try {
-    const VolumetricTreeExperiment* experiment = FindVolumetricTreeExperiment(job.experiment_cli_id.c_str());
+    const VolumetricTreeExperiment* experiment = FindVolumetricTreeExperiment(job.experiment_cli_id);
     const auto scene = GetScene();
     const auto tree_entity = tree_entity_ref.Get();
     if (!experiment || !scene || !scene->IsEntityValid(tree_entity)) {
@@ -2341,24 +2295,7 @@ void DynamicStrandsDemo::Update() {
       dts->PhysicsStep(physics_parameters);
       break;
     }
-    case DemoType::SmallTrunk:
-    case DemoType::NormalTrunk:
-    case DemoType::StockyTrunk:
-    case DemoType::OakThickStump:
-    case DemoType::OakThickStump200:
-    case DemoType::OakThickStump300:
-    case DemoType::OakThickStump400:
-    case DemoType::OakTwoYearSparse:
-    case DemoType::OakTwoYear20:
-    case DemoType::OakTwoYear50:
-    case DemoType::OakTwoYear100:
-    case DemoType::OakThreeYear4:
-    case DemoType::OakThreeYear10:
-    case DemoType::OakThreeYear20:
-    case DemoType::OakThreeYear50:
-    case DemoType::OakFourYearSparse:
-    case DemoType::OakSixYearSparse:
-    case DemoType::OakEightYearSparse: {
+    case DemoType::VolumetricTree: {
       dts->PhysicsStep(physics_parameters);
       break;
     }
@@ -2450,42 +2387,8 @@ const char* DynamicStrandsDemo::DemoTypeExportFolderName(const DemoType type) {
       return "Tree Break";
     case DemoType::Fungus:
       return "Fungus";
-    case DemoType::SmallTrunk:
-      return "Small Trunk";
-    case DemoType::NormalTrunk:
-      return "Normal Trunk";
-    case DemoType::StockyTrunk:
-      return "Stocky Trunk";
-    case DemoType::OakThickStump:
-      return "Oak thick stump";
-    case DemoType::OakThickStump200:
-      return "Oak thick stump 200";
-    case DemoType::OakThickStump300:
-      return "Oak thick stump 300";
-    case DemoType::OakThickStump400:
-      return "Oak thick stump 400";
-    case DemoType::OakTwoYearSparse:
-      return "Oak 2 years 10 strands";
-    case DemoType::OakTwoYear20:
-      return "Oak 2 years 20 strands";
-    case DemoType::OakTwoYear50:
-      return "Oak 2 years 50 strands";
-    case DemoType::OakTwoYear100:
-      return "Oak 2 years 100 strands";
-    case DemoType::OakThreeYear4:
-      return "Oak 3 years 4 strands";
-    case DemoType::OakThreeYear10:
-      return "Oak 3 years 10 strands";
-    case DemoType::OakThreeYear20:
-      return "Oak 3 years 20 strands";
-    case DemoType::OakThreeYear50:
-      return "Oak 3 years 50 strands";
-    case DemoType::OakFourYearSparse:
-      return "Oak 4 years 4 strands";
-    case DemoType::OakSixYearSparse:
-      return "Oak 6 years 4 strands";
-    case DemoType::OakEightYearSparse:
-      return "Oak 8 years 4 strands";
+    case DemoType::VolumetricTree:
+      return "Volumetric tree";
     case DemoType::LogCut:
       return "Log cut";
     case DemoType::LogBreakComparison:
@@ -2500,6 +2403,13 @@ const char* DynamicStrandsDemo::DemoTypeExportFolderName(const DemoType type) {
     default:
       return "Unknown";
   }
+}
+
+const char* DynamicStrandsDemo::ActiveExperimentExportFolderName() const {
+  if (demo_type == DemoType::VolumetricTree && !pending_volumetric_experiment_display_name_.empty()) {
+    return pending_volumetric_experiment_display_name_.c_str();
+  }
+  return DemoTypeExportFolderName(demo_type);
 }
 
 std::shared_ptr<DynamicTreeStrands> DynamicStrandsDemo::GetActiveDynamicTreeStrands() {
@@ -2709,7 +2619,7 @@ void DynamicStrandsDemo::TryAutomatedExportsUpTo(const float time) {
     }
     if (automated_export_folder_.empty()) {
       automated_export_folder_ = project_path.parent_path() / "PhysicsDemoExports" /
-                                 DemoTypeExportFolderName(demo_type) / MakeAutomatedExportTimestamp();
+                                 ActiveExperimentExportFolderName() / MakeAutomatedExportTimestamp();
       EVOENGINE_LOG("Automated export folder: " << automated_export_folder_.string());
     }
     std::error_code ec;
