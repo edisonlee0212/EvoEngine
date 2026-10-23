@@ -56,6 +56,8 @@ void eco_sys_lab_package::ApplyTreeBatchMeshingSettings(const TreeBatchMeshingSe
   ms.bark_smooth_lock_boundary = settings.bark_smooth_lock_boundary;
   ms.bark_smooth_uvs = settings.bark_smooth_uvs;
   ms.bark_subdivide = settings.bark_subdivide;
+  ms.debug_svg = settings.debug_svg;
+  ms.check_intersections = settings.check_intersections;
   ms.collect_meshing_statistics = settings.collect_meshing_statistics;
   ms.flush_meshing_statistics_each_section = settings.flush_statistics_each_section;
   ms.store_mesh_metadata = settings.store_mesh_metadata;
@@ -277,8 +279,11 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(
   const bool previous_debug_export = ms.debug_export_meshes;
   const bool previous_skip_load = ms.cache_hit_skip_load;
   const bool previous_override = ms.override_meshing_buffer;
+  const bool previous_debug_svg = ms.debug_svg;
+  const auto previous_debug_svg_root = ms.debug_svg_output_root;
   const size_t previous_workers = ms.kinds_parallel_for_workers;
   const auto previous_stats_csv = ms.meshing_statistics_csv_path;
+  const auto previous_intersection_csv = ms.intersection_errors_csv_path;
   const auto previous_experiment_name = ms.meshing_statistics_experiment_name;
   const auto previous_description = ms.meshing_buffer_description;
 
@@ -287,8 +292,11 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(
     ms.debug_export_meshes = previous_debug_export;
     ms.cache_hit_skip_load = previous_skip_load;
     ms.override_meshing_buffer = previous_override;
+    ms.debug_svg = previous_debug_svg;
+    ms.debug_svg_output_root = previous_debug_svg_root;
     ms.kinds_parallel_for_workers = previous_workers;
     ms.meshing_statistics_csv_path = previous_stats_csv;
+    ms.intersection_errors_csv_path = previous_intersection_csv;
     ms.meshing_statistics_experiment_name = previous_experiment_name;
     ms.meshing_buffer_description = previous_description;
   };
@@ -298,19 +306,40 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(
     ms.debug_export_meshes = false;
     ms.cache_hit_skip_load = false;
     // Match the old worker's force_remesh-when-collecting-stats so CSV rows are written.
-    ms.override_meshing_buffer = ms.collect_meshing_statistics;
+    // Debug SVGs also need a live runMeshingAlgorithm; a cache hit would skip them.
+    ms.override_meshing_buffer = ms.collect_meshing_statistics || ms.debug_svg || ms.check_intersections;
     ms.kinds_parallel_for_workers = static_cast<size_t>(std::max(1, mesh_workers));
     ms.meshing_statistics_csv_path = stats_csv_path;
     ms.meshing_statistics_experiment_name = experiment_tag;
     ms.meshing_buffer_description = description;
+    const std::filesystem::path job_dir =
+        stats_csv_path.empty() ? std::filesystem::current_path() : stats_csv_path.parent_path();
+    if (ms.debug_svg) {
+      ms.debug_svg_output_root = job_dir / "debug_svg";
+    }
+    if (ms.check_intersections) {
+      ms.intersection_errors_csv_path = job_dir / "intersection_errors.csv";
+    }
 
     if (!stats_csv_path.empty()) {
       std::error_code ec;
       std::filesystem::create_directories(stats_csv_path.parent_path(), ec);
     }
+    if (!ms.debug_svg_output_root.empty()) {
+      std::error_code ec;
+      std::filesystem::create_directories(ms.debug_svg_output_root, ec);
+    }
 
     EVOENGINE_LOG("TreeBatch: meshing " << experiment_tag << " in-process (workers=" << std::max(1, mesh_workers)
-                                        << ", collect_stats=" << (ms.collect_meshing_statistics ? 1 : 0) << ")...");
+                                        << ", collect_stats=" << (ms.collect_meshing_statistics ? 1 : 0)
+                                        << ", debug_svg=" << (ms.debug_svg ? 1 : 0)
+                                        << ", check_intersections=" << (ms.check_intersections ? 1 : 0) << ")...");
+    if (ms.debug_svg) {
+      EVOENGINE_LOG("TreeBatch: writing kinDS debug SVGs to " << ms.debug_svg_output_root.generic_string());
+    }
+    if (ms.check_intersections) {
+      EVOENGINE_LOG("TreeBatch: writing intersection errors to " << ms.intersection_errors_csv_path.generic_string());
+    }
 
     DsMaterials materials;
     auto dynamic_strands = std::make_shared<DynamicStrands>(materials);

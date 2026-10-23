@@ -210,6 +210,8 @@ void PrintUsage() {
       << "  --alpha-cutoff --branch-alpha-cutoff --look-ahead --spline-tension\n"
       << "  --bark-smooth-iterations --bark-smooth-strength [--no-]bark-smooth-lock-boundary\n"
       << "  [--no-]bark-smooth-uvs [--bark-subdivide] [--no-]collect-meshing-statistics\n"
+      << "  --debug-svg            (kinDS visual-debug SVGs under <job>/debug_svg/)\n"
+      << "  --check-intersections  (unique Delaunay-Voronoi segment errors -> <job>/intersection_errors.csv)\n"
       << "  --mesh-workers N  --export-obj / --no-export-obj\n"
       << "  --experiment <cli_id>  (repeatable; load Assets/VolumetricExperiments/*.yml)\n"
       << "  --all-experiments      --list-experiments\n"
@@ -224,6 +226,8 @@ void PrintUsage() {
       << "  TreeBatchApp --test --count 1 --seed 0\n"
       << "  TreeBatchApp --count 10 --seed 42 --out D:/batch/run1\n"
       << "  TreeBatchApp --experiment OakThickStump100\n"
+      << "  TreeBatchApp --experiment OakThickStump100 --debug-svg\n"
+      << "  TreeBatchApp --experiment SmallTrunk --check-intersections\n"
       << "  TreeBatchApp --all-experiments --out D:/batch/experiments\n"
       << "  TreeBatchApp --list-experiments\n";
 }
@@ -411,6 +415,10 @@ ParseArgsResult ParseArgs(const int argc, char** argv, CliConfig& cfg, std::vect
       cfg.meshing_settings.collect_meshing_statistics = true;
     } else if (arg == "--no-collect-meshing-statistics") {
       cfg.meshing_settings.collect_meshing_statistics = false;
+    } else if (arg == "--debug-svg" || arg == "--debug-files") {
+      cfg.meshing_settings.debug_svg = true;
+    } else if (arg == "--check-intersections") {
+      cfg.meshing_settings.check_intersections = true;
     } else if (arg == "--flush-statistics-each-section") {
       cfg.meshing_settings.flush_statistics_each_section = true;
     } else if (arg == "--store-mesh-metadata") {
@@ -542,6 +550,8 @@ json ConfigToJson(const CliConfig& cfg, const std::vector<std::string>& argv_rec
   j["bark_smooth_uvs"] = cfg.meshing_settings.bark_smooth_uvs;
   j["bark_subdivide"] = cfg.meshing_settings.bark_subdivide;
   j["collect_meshing_statistics"] = cfg.meshing_settings.collect_meshing_statistics;
+  j["debug_svg"] = cfg.meshing_settings.debug_svg;
+  j["check_intersections"] = cfg.meshing_settings.check_intersections;
   j["mesh_workers"] = cfg.mesh_workers;
   j["obj"] = {{"export_obj", cfg.obj.export_obj},
               {"export_bark", cfg.obj.export_bark},
@@ -808,6 +818,13 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
 
       const auto stats_csv_base = job_dir / "meshing_statistics.csv";
       job_inputs["meshing_statistics_base"] = stats_csv_base.generic_string();
+      if (cfg.meshing_settings.debug_svg) {
+        job_inputs["debug_svg"] = (job_dir / "debug_svg").generic_string();
+      }
+      job_inputs["check_intersections"] = cfg.meshing_settings.check_intersections;
+      if (cfg.meshing_settings.check_intersections) {
+        job_inputs["intersection_errors"] = (job_dir / "intersection_errors.csv").generic_string();
+      }
       std::shared_ptr<DynamicStrands> dynamic_strands;
       if (!RunBatchKineticMeshing(strand_model, init, static_cast<int>(subdivision_seed), "TreeBatchApp " + job_id,
                                   job_id, stats_csv_base, cfg.mesh_workers, dynamic_strands, input_hash, &error)) {

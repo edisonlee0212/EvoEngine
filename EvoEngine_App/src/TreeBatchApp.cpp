@@ -79,6 +79,8 @@ void PrintUsage() {
       << "  --alpha-cutoff --branch-alpha-cutoff --look-ahead --spline-tension\n"
       << "  --bark-smooth-iterations --bark-smooth-strength [--no-]bark-smooth-lock-boundary\n"
       << "  [--no-]bark-smooth-uvs [--bark-subdivide] [--no-]collect-meshing-statistics\n"
+      << "  --debug-svg            (kinDS visual-debug SVGs under <job>/debug_svg/)\n"
+      << "  --check-intersections  (unique Delaunay-Voronoi segment errors -> <job>/intersection_errors.csv)\n"
       << "  --mesh-workers N  --export-obj / --no-export-obj\n"
       << "  --experiment <cli_id>  (repeatable; load Assets/VolumetricExperiments/*.yml)\n"
       << "  --all-experiments      --list-experiments\n"
@@ -93,6 +95,8 @@ void PrintUsage() {
       << "  TreeBatchApp --test --count 1 --seed 0\n"
       << "  TreeBatchApp --count 10 --seed 42 --out D:/batch/run1\n"
       << "  TreeBatchApp --experiment OakThickStump100\n"
+      << "  TreeBatchApp --experiment OakThickStump100 --debug-svg\n"
+      << "  TreeBatchApp --experiment SmallTrunk --check-intersections\n"
       << "  TreeBatchApp --all-experiments --out D:/batch/experiments\n"
       << "  TreeBatchApp --list-experiments\n";
 }

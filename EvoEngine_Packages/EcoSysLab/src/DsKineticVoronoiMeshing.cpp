@@ -4940,6 +4940,13 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
         meshing_settings.export_separate_contributor_objects;
     tree_mesher_->getSettings().parallelize_independent_runtime_branches =
         meshing_settings.parallelize_independent_runtime_branches;
+    tree_mesher_->getSettings().visual_debug = meshing_settings.debug_svg;
+    tree_mesher_->getSettings().error_files = meshing_settings.debug_svg;
+    if (!meshing_settings.debug_svg_output_root.empty()) {
+      tree_mesher_->getSettings().visual_debug_output_root = meshing_settings.debug_svg_output_root;
+    }
+    tree_mesher_->getSettings().check_delaunay_voronoi_intersections = meshing_settings.check_intersections;
+    tree_mesher_->getSettings().intersection_errors_csv_path = meshing_settings.intersection_errors_csv_path;
 
     LogMeshingInputHashStats(hash_stats);
     const std::string& input_hash = hash_stats.input_hash;

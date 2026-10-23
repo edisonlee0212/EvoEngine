@@ -102,6 +102,14 @@ class DsKineticVoronoiMeshing : public DsMeshing {
     bool parallelize_independent_runtime_branches = true;
     bool dry_run_strand_tree_only = false;
     bool debug_svg = false;
+    /// When non-empty with @ref debug_svg, kinDS writes visual-debug SVGs/TXTs under this root
+    /// (branchN/…, same layout as kinDS @c --debug-files). Empty uses the process working directory.
+    std::filesystem::path debug_svg_output_root;
+    /// When true, after each kinetic event recompute every Delaunay–Voronoi edge intersection and warn if
+    /// either parameter lies outside its line segment. Off by default; CLI @c --check-intersections.
+    bool check_intersections = false;
+    /// Unique intersection-error CSV written when @ref check_intersections is on. Empty uses kinDS default.
+    std::filesystem::path intersection_errors_csv_path;
     /// When true, kinDS collects runtime/event statistics and writes CSV after meshing
     /// (plus a companion event-list CSV with per-event rows, including radius shift).
     bool collect_meshing_statistics = true;

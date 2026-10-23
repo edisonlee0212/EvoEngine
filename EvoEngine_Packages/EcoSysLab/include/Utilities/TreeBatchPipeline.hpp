@@ -38,6 +38,8 @@ struct TreeBatchMeshingSettings {
   bool bark_smooth_lock_boundary = true;
   bool bark_smooth_uvs = true;
   bool bark_subdivide = false;
+  bool debug_svg = false;
+  bool check_intersections = false;
   bool collect_meshing_statistics = true;
   bool flush_statistics_each_section = true;
   bool store_mesh_metadata = false;
