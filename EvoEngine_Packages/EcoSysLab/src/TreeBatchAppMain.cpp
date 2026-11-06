@@ -120,8 +120,8 @@ void AppendMeshingStatisticsSummaryRow(std::ofstream& summary, bool& header_writ
   }
   if (!header_written) {
     const auto stats_header = ReadCsvHeaderLine(stats_csv).value_or(
-        "section_id,runtime_s,strand_count,branch_count,segment_count,Subdivision,Section,Separation,Flip,Radius,"
-        "Crossing,alpha,triangle_count,vertex_count,failure");
+        "section_id,runtime_branch_id,runtime_s,strand_count,branch_count,segment_count,Subdivision,Section,"
+        "Separation,Flip,Radius,Crossing,alpha,triangle_count,vertex_count,failure");
     summary << "job_id,job_index,descriptor,years,end_node_strands,growth_strand_count,input_hash,succeeded,"
             << stats_header << '\n';
     header_written = true;
@@ -207,11 +207,14 @@ void PrintUsage() {
       << "  --years <f> | --years-min/--years-max\n"
       << "  --end-node-strands <n> | --end-node-strands-min/--max  (min >= 4)\n"
       << "  --max-strands <n>    (meaningful with --test; default 1000 in test mode)\n"
-      << "  --alpha-cutoff --branch-alpha-cutoff --look-ahead --spline-tension\n"
+      << "  --alpha-cutoff --branch-alpha-cutoff --look-ahead --start --spline-tension\n"
       << "  --bark-smooth-iterations --bark-smooth-strength [--no-]bark-smooth-lock-boundary\n"
       << "  [--no-]bark-smooth-uvs [--bark-subdivide] [--no-]collect-meshing-statistics\n"
+      << "  --start <section>      (kinetic bootstrap section index; default 0, same as kinDS-demo --start)\n"
       << "  --debug-svg            (kinDS visual-debug SVGs under <job>/debug_svg/)\n"
       << "  --check-intersections  (unique Delaunay-Voronoi segment errors -> <job>/intersection_errors.csv)\n"
+      << "  --incremental-meshes   (Combined OBJ after each section under <job>/incremental_meshes/)\n"
+      << "  --no-parallelize-branches  (serial kinetic schedule after a runtime-branch cut; default is parallel)\n"
       << "  --mesh-workers N  --export-obj / --no-export-obj\n"
       << "  --experiment <cli_id>  (repeatable; load Assets/VolumetricExperiments/*.yml)\n"
       << "  --all-experiments      --list-experiments\n"
@@ -227,7 +230,10 @@ void PrintUsage() {
       << "  TreeBatchApp --count 10 --seed 42 --out D:/batch/run1\n"
       << "  TreeBatchApp --experiment OakThickStump100\n"
       << "  TreeBatchApp --experiment OakThickStump100 --debug-svg\n"
+      << "  TreeBatchApp --experiment SmallTrunk --start 15\n"
       << "  TreeBatchApp --experiment SmallTrunk --check-intersections\n"
+      << "  TreeBatchApp --experiment SmallTrunk --incremental-meshes\n"
+      << "  TreeBatchApp --experiment SmallTrunk --no-parallelize-branches\n"
       << "  TreeBatchApp --all-experiments --out D:/batch/experiments\n"
       << "  TreeBatchApp --list-experiments\n";
 }
@@ -386,6 +392,10 @@ ParseArgsResult ParseArgs(const int argc, char** argv, CliConfig& cfg, std::vect
       if (!need("--look-ahead"))
         return ParseArgsResult::Error;
       cfg.meshing_settings.look_ahead = static_cast<size_t>(std::stoull(value));
+    } else if (arg == "--start") {
+      if (!need("--start"))
+        return ParseArgsResult::Error;
+      cfg.meshing_settings.start_section = static_cast<size_t>(std::stoull(value));
     } else if (arg == "--spline-tension") {
       if (!need("--spline-tension"))
         return ParseArgsResult::Error;
@@ -419,6 +429,12 @@ ParseArgsResult ParseArgs(const int argc, char** argv, CliConfig& cfg, std::vect
       cfg.meshing_settings.debug_svg = true;
     } else if (arg == "--check-intersections") {
       cfg.meshing_settings.check_intersections = true;
+    } else if (arg == "--incremental-meshes") {
+      cfg.meshing_settings.export_incremental_meshes = true;
+    } else if (arg == "--parallelize-branches") {
+      cfg.meshing_settings.parallelize_independent_runtime_branches = true;
+    } else if (arg == "--no-parallelize-branches") {
+      cfg.meshing_settings.parallelize_independent_runtime_branches = false;
     } else if (arg == "--flush-statistics-each-section") {
       cfg.meshing_settings.flush_statistics_each_section = true;
     } else if (arg == "--store-mesh-metadata") {
@@ -543,6 +559,7 @@ json ConfigToJson(const CliConfig& cfg, const std::vector<std::string>& argv_rec
   j["alpha_cutoff"] = cfg.meshing_settings.alpha_cutoff;
   j["branch_alpha_cutoff"] = cfg.meshing_settings.branch_alpha_cutoff;
   j["look_ahead"] = cfg.meshing_settings.look_ahead;
+  j["start_section"] = cfg.meshing_settings.start_section;
   j["spline_tension"] = cfg.meshing_settings.spline_tension;
   j["bark_smooth_iterations"] = cfg.meshing_settings.bark_smooth_iterations;
   j["bark_smooth_strength"] = cfg.meshing_settings.bark_smooth_strength;
@@ -552,6 +569,8 @@ json ConfigToJson(const CliConfig& cfg, const std::vector<std::string>& argv_rec
   j["collect_meshing_statistics"] = cfg.meshing_settings.collect_meshing_statistics;
   j["debug_svg"] = cfg.meshing_settings.debug_svg;
   j["check_intersections"] = cfg.meshing_settings.check_intersections;
+  j["incremental_meshes"] = cfg.meshing_settings.export_incremental_meshes;
+  j["parallelize_independent_runtime_branches"] = cfg.meshing_settings.parallelize_independent_runtime_branches;
   j["mesh_workers"] = cfg.mesh_workers;
   j["obj"] = {{"export_obj", cfg.obj.export_obj},
               {"export_bark", cfg.obj.export_bark},
@@ -774,6 +793,7 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
     job_inputs["alpha_cutoff"] = cfg.meshing_settings.alpha_cutoff;
     job_inputs["branch_alpha_cutoff"] = cfg.meshing_settings.branch_alpha_cutoff;
     job_inputs["look_ahead"] = cfg.meshing_settings.look_ahead;
+    job_inputs["start_section"] = cfg.meshing_settings.start_section;
     job_inputs["mesh_workers"] = cfg.mesh_workers;
     job_inputs["meshing"] = cfg.meshing;
     job_inputs["max_strands"] = cfg.max_strands;
@@ -825,6 +845,11 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
       if (cfg.meshing_settings.check_intersections) {
         job_inputs["intersection_errors"] = (job_dir / "intersection_errors.csv").generic_string();
       }
+      if (cfg.meshing_settings.export_incremental_meshes) {
+        job_inputs["incremental_meshes"] = (job_dir / "incremental_meshes").generic_string();
+      }
+      job_inputs["parallelize_independent_runtime_branches"] =
+          cfg.meshing_settings.parallelize_independent_runtime_branches;
       std::shared_ptr<DynamicStrands> dynamic_strands;
       if (!RunBatchKineticMeshing(strand_model, init, static_cast<int>(subdivision_seed), "TreeBatchApp " + job_id,
                                   job_id, stats_csv_base, cfg.mesh_workers, dynamic_strands, input_hash, &error)) {

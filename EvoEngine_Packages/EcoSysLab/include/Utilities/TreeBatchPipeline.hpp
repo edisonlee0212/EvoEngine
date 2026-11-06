@@ -32,6 +32,7 @@ struct TreeBatchMeshingSettings {
   double alpha_cutoff = 10.0;
   double branch_alpha_cutoff = 10.0;
   size_t look_ahead = 0;
+  size_t start_section = 0;
   float spline_tension = 1.0f;
   int bark_smooth_iterations = 0;
   float bark_smooth_strength = 0.5f;
@@ -40,6 +41,9 @@ struct TreeBatchMeshingSettings {
   bool bark_subdivide = false;
   bool debug_svg = false;
   bool check_intersections = false;
+  /// Default on (matches EcoSysLab kinetic meshing). --no-parallelize-branches disables it.
+  bool parallelize_independent_runtime_branches = true;
+  bool export_incremental_meshes = false;
   bool collect_meshing_statistics = true;
   bool flush_statistics_each_section = true;
   bool store_mesh_metadata = false;

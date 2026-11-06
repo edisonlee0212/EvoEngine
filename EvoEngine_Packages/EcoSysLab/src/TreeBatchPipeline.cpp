@@ -50,6 +50,7 @@ void eco_sys_lab_package::ApplyTreeBatchMeshingSettings(const TreeBatchMeshingSe
   ms.alpha_cutoff = settings.alpha_cutoff;
   ms.branch_alpha_cutoff = settings.branch_alpha_cutoff;
   ms.look_ahead = settings.look_ahead;
+  ms.start_section = settings.start_section;
   ms.spline_tension = settings.spline_tension;
   ms.bark_smooth_iterations = settings.bark_smooth_iterations;
   ms.bark_smooth_strength = settings.bark_smooth_strength;
@@ -58,6 +59,8 @@ void eco_sys_lab_package::ApplyTreeBatchMeshingSettings(const TreeBatchMeshingSe
   ms.bark_subdivide = settings.bark_subdivide;
   ms.debug_svg = settings.debug_svg;
   ms.check_intersections = settings.check_intersections;
+  ms.parallelize_independent_runtime_branches = settings.parallelize_independent_runtime_branches;
+  ms.export_incremental_meshes = settings.export_incremental_meshes;
   ms.collect_meshing_statistics = settings.collect_meshing_statistics;
   ms.flush_meshing_statistics_each_section = settings.flush_statistics_each_section;
   ms.store_mesh_metadata = settings.store_mesh_metadata;
@@ -281,6 +284,8 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(
   const bool previous_override = ms.override_meshing_buffer;
   const bool previous_debug_svg = ms.debug_svg;
   const auto previous_debug_svg_root = ms.debug_svg_output_root;
+  const bool previous_incremental_meshes = ms.export_incremental_meshes;
+  const auto previous_incremental_meshes_root = ms.incremental_meshes_output_root;
   const size_t previous_workers = ms.kinds_parallel_for_workers;
   const auto previous_stats_csv = ms.meshing_statistics_csv_path;
   const auto previous_intersection_csv = ms.intersection_errors_csv_path;
@@ -294,6 +299,8 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(
     ms.override_meshing_buffer = previous_override;
     ms.debug_svg = previous_debug_svg;
     ms.debug_svg_output_root = previous_debug_svg_root;
+    ms.export_incremental_meshes = previous_incremental_meshes;
+    ms.incremental_meshes_output_root = previous_incremental_meshes_root;
     ms.kinds_parallel_for_workers = previous_workers;
     ms.meshing_statistics_csv_path = previous_stats_csv;
     ms.intersection_errors_csv_path = previous_intersection_csv;
@@ -307,7 +314,8 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(
     ms.cache_hit_skip_load = false;
     // Match the old worker's force_remesh-when-collecting-stats so CSV rows are written.
     // Debug SVGs also need a live runMeshingAlgorithm; a cache hit would skip them.
-    ms.override_meshing_buffer = ms.collect_meshing_statistics || ms.debug_svg || ms.check_intersections;
+    ms.override_meshing_buffer =
+        ms.collect_meshing_statistics || ms.debug_svg || ms.check_intersections || ms.export_incremental_meshes;
     ms.kinds_parallel_for_workers = static_cast<size_t>(std::max(1, mesh_workers));
     ms.meshing_statistics_csv_path = stats_csv_path;
     ms.meshing_statistics_experiment_name = experiment_tag;
@@ -320,6 +328,9 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(
     if (ms.check_intersections) {
       ms.intersection_errors_csv_path = job_dir / "intersection_errors.csv";
     }
+    if (ms.export_incremental_meshes) {
+      ms.incremental_meshes_output_root = job_dir / "incremental_meshes";
+    }
 
     if (!stats_csv_path.empty()) {
       std::error_code ec;
@@ -329,16 +340,28 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(
       std::error_code ec;
       std::filesystem::create_directories(ms.debug_svg_output_root, ec);
     }
+    if (!ms.incremental_meshes_output_root.empty()) {
+      std::error_code ec;
+      std::filesystem::create_directories(ms.incremental_meshes_output_root, ec);
+    }
 
     EVOENGINE_LOG("TreeBatch: meshing " << experiment_tag << " in-process (workers=" << std::max(1, mesh_workers)
+                                        << ", start_section=" << ms.start_section
+                                        << ", parallelize_branches="
+                                        << (ms.parallelize_independent_runtime_branches ? 1 : 0)
                                         << ", collect_stats=" << (ms.collect_meshing_statistics ? 1 : 0)
                                         << ", debug_svg=" << (ms.debug_svg ? 1 : 0)
-                                        << ", check_intersections=" << (ms.check_intersections ? 1 : 0) << ")...");
+                                        << ", check_intersections=" << (ms.check_intersections ? 1 : 0)
+                                        << ", incremental_meshes=" << (ms.export_incremental_meshes ? 1 : 0) << ")...");
     if (ms.debug_svg) {
       EVOENGINE_LOG("TreeBatch: writing kinDS debug SVGs to " << ms.debug_svg_output_root.generic_string());
     }
     if (ms.check_intersections) {
       EVOENGINE_LOG("TreeBatch: writing intersection errors to " << ms.intersection_errors_csv_path.generic_string());
+    }
+    if (ms.export_incremental_meshes) {
+      EVOENGINE_LOG("TreeBatch: writing incremental meshes to "
+                    << ms.incremental_meshes_output_root.generic_string());
     }
 
     DsMaterials materials;

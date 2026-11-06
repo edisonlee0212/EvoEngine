@@ -99,6 +99,7 @@ class DsKineticVoronoiMeshing : public DsMeshing {
     size_t kinds_parallel_for_workers = 0;
     /// When true, after a physical runtime-branch cut each child runs on its own event queue
     /// (@ref kinDS::TreeMesher::Settings::parallelize_independent_runtime_branches). Default on.
+    /// TreeBatchApp: @c --no-parallelize-branches turns this off.
     bool parallelize_independent_runtime_branches = true;
     bool dry_run_strand_tree_only = false;
     bool debug_svg = false;
@@ -118,6 +119,11 @@ class DsKineticVoronoiMeshing : public DsMeshing {
     bool flush_meshing_statistics_each_section = true;
     /// When true, export meshlets/combined OBJ after meshing for debugging.
     bool debug_export_meshes = false;
+    /// When true, after each kinetic section write a Combined OBJ of the live meshlets
+    /// (@ref TreeMesher::Settings::export_incremental_meshes). CLI @c --incremental-meshes.
+    bool export_incremental_meshes = false;
+    /// Directory for incremental OBJ dumps. Empty uses kinDS default (@c incremental_meshes).
+    std::filesystem::path incremental_meshes_output_root;
     /// When true, debug/failed OBJ dumps emit one object per interior/boundary contributor.
     bool export_separate_contributor_objects = true;
     /// When true, store JSON vertex/face metadata on meshlets (@ref TreeMesher::Settings::store_mesh_metadata).
@@ -146,6 +152,9 @@ class DsKineticVoronoiMeshing : public DsMeshing {
     double branch_alpha_cutoff = 10.0;
     /// Extra sections above floor(t)+1 when classifying same-branch membership for branch_alpha_cutoff (0 = default).
     size_t look_ahead = 0;
+    /// Inclusive first kinetic section to initialize and process (@ref TreeMesher::Settings::start_section).
+    /// CLI @c --start. Default 0.
+    size_t start_section = 0;
     /// Debug: for non-parallel profile-plane mixes, apply only the hinge about the intersection line
     /// (skip in-plane origin shift and rotation about the plane normal).
     bool hinge_only_profile_plane_mix = false;
@@ -408,8 +417,8 @@ class DsKineticVoronoiMeshing : public DsMeshing {
                                            const std::vector<size_t>& meshing_to_physics_segment_indices,
                                            const GlobalTransform& root_transform);
 
-  /// Returns false if meshing threw; previous mesh buffers are restored and a failure statistics
-  /// CSV is written when collection is enabled.
+  /// Returns false if meshing threw; the incomplete mesh is kept (not rolled back) and a failure
+  /// statistics CSV is written when collection is enabled.
   bool RunMeshingAlgorithm(const std::vector<std::vector<glm::dvec2>>& support_points,
                            std::vector<std::vector<double>>& subdivisions_by_strand,
                            std::vector<std::vector<int>>& physics_strand_to_segment_indices,

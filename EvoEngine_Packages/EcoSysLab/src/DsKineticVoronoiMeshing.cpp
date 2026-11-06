@@ -28,6 +28,8 @@
 #include <utility>
 #include <vector>
 #include "Application.hpp"
+#include "ApplicationContext.hpp"
+#include "Console.hpp"
 #include "BufferExporter.hpp"
 #include "ComputePipeline.hpp"
 #include "DsConstraints.hpp"
@@ -52,6 +54,7 @@
 #include "Vertex.hpp"
 #include "imgui.h"
 #include "kinDS/kinDS/KineticDelaunay.hpp"
+#include "kinDS/kinDS/Logger.hpp"
 #include "kinDS/kinDS/MeshIntersection.hpp"
 #include "kinDS/kinDS/MeshingBuffer.hpp"
 #include "kinDS/kinDS/ObjExporter.hpp"
@@ -63,6 +66,17 @@
 using namespace eco_sys_lab_package;
 
 namespace {
+struct InstallKinDsEvoEngineLogSink {
+  InstallKinDsEvoEngineLogSink() {
+    kinDS::logger.setExternalSink([](kinDS::LogLevel level, const std::string& message) {
+      if (level == kinDS::LogLevel::Error || level == kinDS::LogLevel::Critical) {
+        EVOENGINE_ERROR(message);
+      }
+    });
+  }
+};
+const InstallKinDsEvoEngineLogSink k_install_kinds_evoengine_log_sink;
+
 std::shared_ptr<GraphicsPipeline> CreateMaskedRawPipeline(const std::shared_ptr<GraphicsPipeline>& opaque,
                                                           const std::filesystem::path& fragment_shader_path) {
   auto pipeline = std::make_shared<GraphicsPipeline>();
@@ -101,6 +115,31 @@ std::filesystem::path ResolvedMeshingStatisticsCsvPath() {
   return EcoSysLabMetadataPath("meshing_statistics.csv");
 }
 
+std::filesystem::path ResolvedKinDsDemoStrandTreePath() {
+  const std::filesystem::path csv = ResolvedMeshingStatisticsCsvPath();
+  if (!csv.empty() && csv.has_parent_path() && !csv.parent_path().empty()) {
+    return csv.parent_path() / "strandtree.txt";
+  }
+  if (!DsKineticVoronoiMeshing::meshing_settings.debug_svg_output_root.empty()) {
+    return DsKineticVoronoiMeshing::meshing_settings.debug_svg_output_root / "strandtree.txt";
+  }
+  return EcoSysLabMetadataPath("strandtree.txt");
+}
+
+void ExportKinDsDemoStrandTree(const kinDS::StrandTree& tree) {
+  const std::filesystem::path path = ResolvedKinDsDemoStrandTreePath();
+  try {
+    std::error_code ec;
+    if (path.has_parent_path() && !path.parent_path().empty()) {
+      std::filesystem::create_directories(path.parent_path(), ec);
+    }
+    tree.saveToFile(path);
+    EVOENGINE_LOG("Wrote kinDS StrandTree " << path.string());
+  } catch (const std::exception& exception) {
+    EVOENGINE_ERROR("Failed to write kinDS StrandTree " << path.string() << ": " << exception.what());
+  }
+}
+
 std::function<void(size_t, std::function<void(size_t)>)> MakeKineticParallelFor() {
   const size_t workers = DsKineticVoronoiMeshing::meshing_settings.kinds_parallel_for_workers;
   return [workers](size_t count, std::function<void(size_t)> func) {
@@ -116,6 +155,20 @@ std::function<void(size_t, std::function<void(size_t)>)> MakeKineticParallelFor(
           func(i);
         },
         workers);
+  };
+}
+
+// Bind ApplicationContext on the caller thread. Do not post to Jobs: independent branch
+// schedulers run on std::thread and must not occupy a worker that the parent later Wait()s on.
+std::function<void(std::function<void()>)> MakeKineticAsyncRun() {
+  Application* application = ApplicationContext::TryGet();
+  return [application](std::function<void()> func) {
+    if (application != nullptr) {
+      const ApplicationContextScope scope(*application);
+      func();
+    } else {
+      func();
+    }
   };
 }
 
@@ -1669,6 +1722,7 @@ kinDS::MeshingBufferHashSettings CurrentMeshingBufferHashSettings() {
   out.alpha_cutoff = settings.alpha_cutoff;
   out.branch_alpha_cutoff = settings.branch_alpha_cutoff;
   out.look_ahead = settings.look_ahead;
+  out.start_section = settings.start_section;
   out.hinge_only_profile_plane_mix = settings.hinge_only_profile_plane_mix;
   out.parallelize_independent_runtime_branches = settings.parallelize_independent_runtime_branches;
   return out;
@@ -1720,6 +1774,7 @@ void LogMeshingInputHashStats(const MeshingInputHashStats& stats) {
                 << ", alpha_cutoff=" << DsKineticVoronoiMeshing::meshing_settings.alpha_cutoff
                 << ", branch_alpha_cutoff=" << DsKineticVoronoiMeshing::meshing_settings.branch_alpha_cutoff
                 << ", look_ahead=" << DsKineticVoronoiMeshing::meshing_settings.look_ahead
+                << ", start_section=" << DsKineticVoronoiMeshing::meshing_settings.start_section
                 << ", cap_start=1, xform_at_construction=1)=" << stats.settings_hash << " root=" << stats.root_hash
                 << " [" << stats.root_transform_summary << "]"
                 << " support(strands=" << stats.support_strand_count << ", pts=" << stats.support_point_count
@@ -1747,6 +1802,7 @@ YAML::Node BuildMeshingBufferStatisticsNode(const MeshingInputHashStats& stats) 
   statistics["hash_inputs"]["settings"]["branch_alpha_cutoff"] =
       DsKineticVoronoiMeshing::meshing_settings.branch_alpha_cutoff;
   statistics["hash_inputs"]["settings"]["look_ahead"] = DsKineticVoronoiMeshing::meshing_settings.look_ahead;
+  statistics["hash_inputs"]["settings"]["start_section"] = DsKineticVoronoiMeshing::meshing_settings.start_section;
   statistics["hash_inputs"]["settings"]["mesh_cap_at_start"] = true;
   statistics["hash_inputs"]["settings"]["transform_mesh_at_construction"] = true;
   statistics["hash_inputs"]["settings"]["hash"] = stats.settings_hash;
@@ -1791,6 +1847,7 @@ bool WriteMeshingBufferYml(const std::filesystem::path& yml_path, const YAML::No
       "alpha_cutoff",
       "branch_alpha_cutoff",
       "look_ahead",
+      "start_section",
       "store_mesh_metadata",
       "mesh_cap_at_start",
       "transform_mesh_at_construction",
@@ -1890,6 +1947,7 @@ bool TryMigrateMeshingBufferCacheFiles(const std::filesystem::path& legacy_bin, 
     root["alpha_cutoff"] = DsKineticVoronoiMeshing::meshing_settings.alpha_cutoff;
     root["branch_alpha_cutoff"] = DsKineticVoronoiMeshing::meshing_settings.branch_alpha_cutoff;
     root["look_ahead"] = DsKineticVoronoiMeshing::meshing_settings.look_ahead;
+    root["start_section"] = DsKineticVoronoiMeshing::meshing_settings.start_section;
     root["spline_tension"] = DsKineticVoronoiMeshing::meshing_settings.spline_tension;
     root["statistics"] = BuildMeshingBufferStatisticsNode(new_stats);
     root["description"] = DsKineticVoronoiMeshing::meshing_settings.meshing_buffer_description;
@@ -1974,6 +2032,7 @@ bool SaveMeshingBuffer(const std::filesystem::path& bin_path, const std::filesys
   root["alpha_cutoff"] = DsKineticVoronoiMeshing::meshing_settings.alpha_cutoff;
   root["branch_alpha_cutoff"] = DsKineticVoronoiMeshing::meshing_settings.branch_alpha_cutoff;
   root["look_ahead"] = DsKineticVoronoiMeshing::meshing_settings.look_ahead;
+  root["start_section"] = DsKineticVoronoiMeshing::meshing_settings.start_section;
   root["store_mesh_metadata"] = DsKineticVoronoiMeshing::meshing_settings.store_mesh_metadata;
   root["mesh_cap_at_start"] = true;
   root["transform_mesh_at_construction"] = true;
@@ -3312,7 +3371,7 @@ bool DsKineticVoronoiMeshing::EnsureCpuMeshletsFromGpu() {
     if (!strand_tree) {
       return false;
     }
-    tree_mesher_ = std::make_shared<kinDS::TreeMesher>(*strand_tree, MakeKineticParallelFor());
+    tree_mesher_ = std::make_shared<kinDS::TreeMesher>(*strand_tree, MakeKineticParallelFor(), MakeKineticAsyncRun());
     tree_mesher_->getSettings().transform_mesh_at_construction = true;
     tree_mesher_->getSettings().mesh_cap_at_start = true;
     tree_mesher_->getSettings().meshing_statistics_csv_path = ResolvedMeshingStatisticsCsvPath();
@@ -4835,68 +4894,40 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
     }
   }
 
-  // Preserve prior successful mesh so a TreeMesher failure leaves GPU/CPU buffers unchanged.
-  const auto previous_strand_tree = strand_tree;
-  const auto previous_tree_mesher = tree_mesher_;
-  const auto previous_vertices = segment_meshlet_vertices;
-  const auto previous_triangles = segment_meshlet_triangles;
-  const auto previous_vertex_metadata = segment_meshlet_vertex_metadata;
-  const auto previous_face_metadata = segment_meshlet_face_metadata;
-  const auto previous_meshlets = segment_meshlets_;
-  const auto previous_neighbors = meshing_neighbor_indices_;
-  const auto previous_boundary_distances = boundary_distances_by_vertex;
-  const auto previous_root_transform = meshlets_root_transform_;
+  const auto debug_export_meshes = [&]() {
+    if (!meshing_settings.debug_export_meshes || !tree_mesher_) {
+      return;
+    }
+    EVOENGINE_LOG("Exporting Kinetic Delaunay Voronoi Meshes for Debugging...");
+    tree_mesher_->exportMeshlets(kinDS::MeshletExportMode::PerSegment, "meshlets");
+    tree_mesher_->exportMeshlets(kinDS::MeshletExportMode::Combined, "combined_mesh.obj");
+    EVOENGINE_LOG("Kinetic Delaunay Voronoi Meshes exported.");
+  };
 
-  std::vector<DynamicStrands::GpuSegmentPair> previous_segment_pairs;
-  std::vector<std::array<int, BUNDLE_MAX_CONNECTION>> previous_pair_handles;
-  std::vector<std::pair<int, int>> previous_strand_pair_ends;
-  uint32_t previous_connection_segment_pair_size = 0;
-  const bool snapshot_pairs = meshing_settings.recompute_segment_pairs && dynamic_strands != nullptr;
-  if (snapshot_pairs) {
-    previous_segment_pairs = dynamic_strands->segment_pairs;
-    previous_connection_segment_pair_size = dynamic_strands->connection_segment_pair_size;
-    previous_pair_handles.resize(dynamic_strands->segment_data_list.size());
-    for (size_t i = 0; i < dynamic_strands->segment_data_list.size(); ++i) {
-      std::copy_n(dynamic_strands->segment_data_list[i].pair_handles, BUNDLE_MAX_CONNECTION,
-                  previous_pair_handles[i].begin());
+  const auto commit_incomplete_mesh = [&]() {
+    if (!tree_mesher_ || tree_mesher_->getSegmentMeshlets().empty()) {
+      EVOENGINE_WARNING("Incomplete mesh has no extracted meshlets.");
+      return;
     }
-    previous_strand_pair_ends.resize(dynamic_strands->strands.size());
-    for (size_t i = 0; i < dynamic_strands->strands.size(); ++i) {
-      previous_strand_pair_ends[i] = {dynamic_strands->strands[i].begin_segment_pair_handle,
-                                      dynamic_strands->strands[i].end_segment_pair_handle};
-    }
-  }
-
-  const auto restore_previous_meshing_state = [&]() {
-    // TreeMesher holds a StrandTree&. Destroy the mesher before replacing the tree it references.
-    tree_mesher_ = previous_tree_mesher;
-    strand_tree = previous_strand_tree;
-    segment_meshlet_vertices = previous_vertices;
-    segment_meshlet_triangles = previous_triangles;
-    segment_meshlet_vertex_metadata = previous_vertex_metadata;
-    segment_meshlet_face_metadata = previous_face_metadata;
-    segment_meshlets_ = previous_meshlets;
-    meshing_neighbor_indices_ = previous_neighbors;
-    boundary_distances_by_vertex = previous_boundary_distances;
-    meshlets_root_transform_ = previous_root_transform;
-    if (snapshot_pairs) {
-      dynamic_strands->segment_pairs = previous_segment_pairs;
-      dynamic_strands->connection_segment_pair_size = previous_connection_segment_pair_size;
-      for (size_t i = 0; i < previous_pair_handles.size() && i < dynamic_strands->segment_data_list.size(); ++i) {
-        std::copy_n(previous_pair_handles[i].begin(), BUNDLE_MAX_CONNECTION,
-                    dynamic_strands->segment_data_list[i].pair_handles);
-      }
-      for (size_t i = 0; i < previous_strand_pair_ends.size() && i < dynamic_strands->strands.size(); ++i) {
-        dynamic_strands->strands[i].begin_segment_pair_handle = previous_strand_pair_ends[i].first;
-        dynamic_strands->strands[i].end_segment_pair_handle = previous_strand_pair_ends[i].second;
-      }
-    }
+    segment_meshlets_ = tree_mesher_->getSegmentMeshlets();
+    meshing_neighbor_indices_ = tree_mesher_->getMeshingNeighborIndices();
+    RepairBarkNeighborTagsFromMaterials(segment_meshlets_, meshing_neighbor_indices_);
+    tree_mesher_->getSegmentMeshlets() = segment_meshlets_;
+    tree_mesher_->getMeshingNeighborIndices() = meshing_neighbor_indices_;
+    meshlets_root_transform_ = root_transform;
+    PrepareAndPopulateGpuMeshletBuffers(segment_meshlets_, physics_strand_to_segment_indices,
+                                        tree_mesher_->getMeshingStrandToSegmentIndices(), meshing_neighbor_indices_,
+                                        tree_mesher_->getMeshingToPhysicsSegmentIndices(), root_transform);
+    debug_export_meshes();
   };
 
   try {
+    // TreeMesher holds a StrandTree&. Drop it before replacing the tree it references.
+    tree_mesher_.reset();
     strand_tree =
         std::make_shared<kinDS::StrandTree>(support_points, subdivisions_by_strand, physics_strand_to_segment_indices,
                                             transforms_by_height_and_branch, branch_indices, strands_by_branch_id);
+    ExportKinDsDemoStrandTree(*strand_tree);
 
     MeshingInputHashStats hash_stats = ComputeMeshingInputHashStats(
         support_points, subdivisions_by_strand, physics_strand_to_segment_indices, transforms_by_height_and_branch,
@@ -4913,12 +4944,13 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
       return true;
     }
 
-    tree_mesher_ = std::make_shared<kinDS::TreeMesher>(*strand_tree, MakeKineticParallelFor());
+    tree_mesher_ = std::make_shared<kinDS::TreeMesher>(*strand_tree, MakeKineticParallelFor(), MakeKineticAsyncRun());
     tree_mesher_->getSettings().transform_mesh_at_construction = true;
     tree_mesher_->getSettings().mesh_cap_at_start = true;
     tree_mesher_->getSettings().alpha_cutoff = meshing_settings.alpha_cutoff;
     tree_mesher_->getSettings().branch_alpha_cutoff = meshing_settings.branch_alpha_cutoff;
     tree_mesher_->getSettings().look_ahead = meshing_settings.look_ahead;
+    tree_mesher_->getSettings().start_section = meshing_settings.start_section;
     tree_mesher_->getSettings().collect_meshing_statistics = meshing_settings.collect_meshing_statistics;
     // Defer CSV write until after T-junction closure so totals can include meshlet tri/vert counts.
     tree_mesher_->getSettings().defer_meshing_statistics_write = meshing_settings.collect_meshing_statistics;
@@ -4947,6 +4979,10 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
     }
     tree_mesher_->getSettings().check_delaunay_voronoi_intersections = meshing_settings.check_intersections;
     tree_mesher_->getSettings().intersection_errors_csv_path = meshing_settings.intersection_errors_csv_path;
+    tree_mesher_->getSettings().export_incremental_meshes = meshing_settings.export_incremental_meshes;
+    if (!meshing_settings.incremental_meshes_output_root.empty()) {
+      tree_mesher_->getSettings().incremental_meshes_output_dir = meshing_settings.incremental_meshes_output_root;
+    }
 
     LogMeshingInputHashStats(hash_stats);
     const std::string& input_hash = hash_stats.input_hash;
@@ -4981,16 +5017,6 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
             }
           }
         };
-
-    const auto debug_export_meshes = [&]() {
-      if (!meshing_settings.debug_export_meshes) {
-        return;
-      }
-      EVOENGINE_LOG("Exporting Kinetic Delaunay Voronoi Meshes for Debugging...");
-      tree_mesher_->exportMeshlets(kinDS::MeshletExportMode::PerSegment, "meshlets");
-      tree_mesher_->exportMeshlets(kinDS::MeshletExportMode::Combined, "combined_mesh.obj");
-      EVOENGINE_LOG("Kinetic Delaunay Voronoi Meshes exported.");
-    };
 
     bool loaded_from_cache = false;
     bool rebuild_gpu_from_meshlets = false;
@@ -5173,29 +5199,26 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
     }
     last_meshing_succeeded_ = true;
   } catch (const std::exception& exception) {
-    EVOENGINE_ERROR("Kinetic Voronoi meshing failed: " << exception.what()
-                                                       << "; cancelling update, previous mesh buffers kept.");
+    EVOENGINE_ERROR("Kinetic Voronoi meshing failed: " << exception.what() << "; keeping the incomplete mesh.");
     WriteMeshingFailureStatistics(exception.what());
     try {
-      restore_previous_meshing_state();
-    } catch (const std::exception& restore_exception) {
-      EVOENGINE_ERROR("Failed to restore previous mesh buffers: " << restore_exception.what());
+      commit_incomplete_mesh();
+    } catch (const std::exception& salvage_exception) {
+      EVOENGINE_ERROR("Failed to write incomplete mesh: " << salvage_exception.what());
     } catch (...) {
-      EVOENGINE_ERROR("Failed to restore previous mesh buffers with an unknown error.");
+      EVOENGINE_ERROR("Failed to write incomplete mesh with an unknown error.");
     }
     last_meshing_succeeded_ = false;
     return false;
   } catch (...) {
-    EVOENGINE_ERROR(
-        "Kinetic Voronoi meshing failed with an unknown error; cancelling update, previous mesh buffers "
-        "kept.");
+    EVOENGINE_ERROR("Kinetic Voronoi meshing failed with an unknown error; keeping the incomplete mesh.");
     WriteMeshingFailureStatistics("unknown error");
     try {
-      restore_previous_meshing_state();
-    } catch (const std::exception& restore_exception) {
-      EVOENGINE_ERROR("Failed to restore previous mesh buffers: " << restore_exception.what());
+      commit_incomplete_mesh();
+    } catch (const std::exception& salvage_exception) {
+      EVOENGINE_ERROR("Failed to write incomplete mesh: " << salvage_exception.what());
     } catch (...) {
-      EVOENGINE_ERROR("Failed to restore previous mesh buffers with an unknown error.");
+      EVOENGINE_ERROR("Failed to write incomplete mesh with an unknown error.");
     }
     last_meshing_succeeded_ = false;
     return false;
@@ -6396,6 +6419,17 @@ void eco_sys_lab_package::DsKineticVoronoiMeshing::InspectSharedMeshingSettings(
           "for Branch alpha cutoff (0 = default). Out-of-range heights clamp to the last valid index.");
     }
   }
+  {
+    int start_section = static_cast<int>(meshing_settings.start_section);
+    if (ImGui::DragInt("Start section", &start_section, 1, 0, 1024)) {
+      meshing_settings.start_section = static_cast<size_t>(glm::max(0, start_section));
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Inclusive first kinetic section to initialize and process (TreeMesher start_section / kinDS --start). "
+          "Default 0 bootstraps at the tree base.");
+    }
+  }
   ImGui::Checkbox("Debug SVG", &meshing_settings.debug_svg);
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip("Export kinDS segment-builder debug SVGs during meshing.");
@@ -6428,6 +6462,12 @@ void eco_sys_lab_package::DsKineticVoronoiMeshing::InspectSharedMeshingSettings(
   ImGui::Checkbox("Debug export meshes", &meshing_settings.debug_export_meshes);
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip("After meshing, export per-segment meshlets and a combined OBJ for debugging.");
+  }
+  ImGui::Checkbox("Export incremental meshes", &meshing_settings.export_incremental_meshes);
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "After each kinetic section, write a Combined OBJ of the current live meshlets so a crash still "
+        "leaves inspectable geometry. Other runtime branches may dump the same section separately.");
   }
   ImGui::Checkbox("Separate interior/boundary OBJ objects", &meshing_settings.export_separate_contributor_objects);
   if (ImGui::IsItemHovered()) {
