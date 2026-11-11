@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from cmake_presets import add_preset_arguments, build_dir_for_preset, install_dir_for_preset, load_cmake_presets
 from vcpkg_utils import (
     cmake_cache_needs_cgal_reconfigure,
     prepare_build_dir_for_toolchain,
@@ -52,49 +53,8 @@ def run_step(name: str, command: list[str]) -> None:
         raise SystemExit(completed.returncode)
 
 
-def load_cmake_presets(root: Path) -> dict[str, Any]:
-    presets_path = root / "CMakePresets.json"
-    if not presets_path.exists():
-        raise SystemExit(f"Missing CMakePresets.json: {presets_path}")
-    return json.loads(presets_path.read_text(encoding="utf-8"))
-
-
-def expand_preset_path(value: str, root: Path) -> Path:
-    expanded = value.replace("${sourceDir}", str(root))
-    path = Path(expanded)
-    if not path.is_absolute():
-        path = root / path
-    return path.resolve()
-
-
-def configure_preset(presets: dict[str, Any], name: str) -> dict[str, Any]:
-    for preset in presets.get("configurePresets", []):
-        if preset.get("name") == name:
-            return preset
-    raise SystemExit(f"Configure preset not found: {name}")
-
-
 def build_preset_exists(presets: dict[str, Any], name: str) -> bool:
     return any(preset.get("name") == name for preset in presets.get("buildPresets", []))
-
-
-def build_dir_for_preset(root: Path, presets: dict[str, Any], preset_name: str) -> Path:
-    preset = configure_preset(presets, preset_name)
-    binary_dir = preset.get("binaryDir")
-    if not binary_dir:
-        raise SystemExit(f"Configure preset '{preset_name}' does not define binaryDir.")
-    return expand_preset_path(binary_dir, root)
-
-
-def install_dir_for_preset(root: Path, presets: dict[str, Any], preset_name: str) -> Path:
-    preset = configure_preset(presets, preset_name)
-    install_dir = preset.get("installDir")
-    if not install_dir:
-        cache_variables = preset.get("cacheVariables", {})
-        install_dir = cache_variables.get("CMAKE_INSTALL_PREFIX")
-    if not install_dir:
-        raise SystemExit(f"Configure preset '{preset_name}' does not define installDir.")
-    return expand_preset_path(install_dir, root)
 
 
 def clean_install_dir(root: Path, install_dir: Path) -> None:
@@ -296,11 +256,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Build and install EvoEngine app runtimes through CMake presets."
     )
-    parser.add_argument(
-        "--preset",
-        default="vs2026-x64",
-        help="CMake configure preset to use. Defaults to vs2026-x64.",
-    )
+    add_preset_arguments(parser)
     parser.add_argument(
         "--config",
         default="RelWithDebInfo",

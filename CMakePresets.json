@@ -7,12 +7,12 @@
   },
   "configurePresets": [
     {
-      "name": "vs2026-x64",
-      "displayName": "Visual Studio 2026 x64",
-      "description": "Configure EvoEngine with the Visual Studio generator. This avoids needing Ninja or a preloaded MSVC shell.",
+      "name": "vs2026-x64-base",
+      "hidden": true,
+      "description": "Configure EvoEngine with the Visual Studio generator. This avoids needing Ninja or a preloaded MSVC shell. Build and install dirs are named after the preset, so inheriting presets get isolated sibling trees.",
       "generator": "Visual Studio 18 2026",
-      "binaryDir": "${sourceDir}/out/build/vs2026-x64",
-      "installDir": "${sourceDir}/out/install/vs2026-x64",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "installDir": "${sourceDir}/out/install/${presetName}",
       "architecture": {
         "value": "x64"
       },
@@ -20,7 +20,7 @@
         "value": "host=x64"
       },
       "cacheVariables": {
-        "CMAKE_INSTALL_PREFIX": "${sourceDir}/out/install/vs2026-x64",
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/out/install/${presetName}",
         "EVOENGINE_ENABLE_NRD": "ON",
         "EVOENGINE_NRD_SOURCE_DIR": "${sourceDir}/out/deps/NRD",
         "EVOENGINE_ENABLE_BillboardClouds_PACKAGE": "ON",
@@ -33,6 +33,17 @@
         "lhs": "${hostSystemName}",
         "rhs": "Windows"
       }
+    },
+    {
+      "name": "vs2026-x64",
+      "displayName": "Visual Studio 2026 x64",
+      "inherits": "vs2026-x64-base"
+    },
+    {
+      "name": "vs2026-x64-alt",
+      "displayName": "Visual Studio 2026 x64 (alt)",
+      "description": "Sibling of vs2026-x64 with its own build and install dirs, so it can be built while binaries from vs2026-x64 are running.",
+      "inherits": "vs2026-x64-base"
     }
   ],
   "buildPresets": [
@@ -58,6 +69,33 @@
       "name": "install-vs2026-x64-Release",
       "displayName": "x64-Release",
       "configurePreset": "vs2026-x64",
+      "configuration": "Release",
+      "targets": [
+        "INSTALL"
+      ]
+    },
+    {
+      "name": "install-vs2026-x64-alt-Debug",
+      "displayName": "x64-alt-Debug",
+      "configurePreset": "vs2026-x64-alt",
+      "configuration": "Debug",
+      "targets": [
+        "INSTALL"
+      ]
+    },
+    {
+      "name": "install-vs2026-x64-alt-RelWithDebInfo",
+      "displayName": "x64-alt-RelWithDebInfo",
+      "configurePreset": "vs2026-x64-alt",
+      "configuration": "RelWithDebInfo",
+      "targets": [
+        "INSTALL"
+      ]
+    },
+    {
+      "name": "install-vs2026-x64-alt-Release",
+      "displayName": "x64-alt-Release",
+      "configurePreset": "vs2026-x64-alt",
       "configuration": "Release",
       "targets": [
         "INSTALL"

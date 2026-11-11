@@ -12,11 +12,15 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <sstream>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#  include <share.h>
+#endif
 
 using namespace evo_engine;
 using namespace eco_sys_lab_package;
@@ -109,26 +113,58 @@ std::optional<std::string> ReadCsvHeaderLine(const std::filesystem::path& stats_
   return header;
 }
 
-void AppendMeshingStatisticsSummaryRow(std::ofstream& summary, bool& header_written,
-                                       const std::filesystem::path& stats_csv, const std::string& job_id,
-                                       const int job_index, const std::filesystem::path& descriptor_path,
-                                       const float years, const int end_node_strands, const size_t strand_count,
+/// CSV kept open for the whole run; other processes may only read it (Windows share mode). Rows are appended
+/// and flushed one at a time under a mutex so concurrent jobs never interleave.
+class LockedCsvWriter {
+ public:
+  explicit LockedCsvWriter(const std::filesystem::path& path, const std::string& header = {})
+#ifdef _WIN32
+      : stream_(path, std::ios::out | std::ios::trunc, _SH_DENYWR)
+#else
+      : stream_(path, std::ios::out | std::ios::trunc)
+#endif
+  {
+    if (!header.empty()) {
+      stream_ << header << '\n' << std::flush;
+      header_written_ = true;
+    }
+  }
+
+  /// Writes `header` first if nothing has been written yet.
+  void AppendRow(const std::string& row, const std::string& header = {}) {
+    std::lock_guard lock(mutex_);
+    if (!header_written_ && !header.empty()) {
+      stream_ << header << '\n';
+      header_written_ = true;
+    }
+    stream_ << row << '\n' << std::flush;
+  }
+
+ private:
+  std::mutex mutex_;
+  std::ofstream stream_;
+  bool header_written_ = false;
+};
+
+void AppendMeshingStatisticsSummaryRow(LockedCsvWriter& summary, const std::filesystem::path& stats_csv,
+                                       const std::string& job_id, const int job_index,
+                                       const std::filesystem::path& descriptor_path, const float years,
+                                       const int end_node_strands, const size_t strand_count,
                                        const std::string& input_hash, const bool succeeded) {
   const auto totals = ExtractMeshingStatisticsTotalsRow(stats_csv);
   if (!totals.has_value()) {
     return;
   }
-  if (!header_written) {
-    const auto stats_header = ReadCsvHeaderLine(stats_csv).value_or(
-        "section_id,runtime_branch_id,runtime_s,strand_count,branch_count,segment_count,Subdivision,Section,"
-        "Separation,Flip,Radius,Crossing,alpha,triangle_count,vertex_count,failure");
-    summary << "job_id,job_index,descriptor,years,end_node_strands,growth_strand_count,input_hash,succeeded,"
-            << stats_header << '\n';
-    header_written = true;
-  }
-  summary << job_id << ',' << job_index << ',' << descriptor_path.generic_string() << ',' << years << ','
-          << end_node_strands << ',' << strand_count << ',' << input_hash << ',' << (succeeded ? 1 : 0) << ','
-          << totals.value() << '\n';
+  const auto stats_header = ReadCsvHeaderLine(stats_csv).value_or(
+      "section_id,runtime_branch_id,runtime_s,strand_count,branch_count,segment_count,Subdivision,Section,"
+      "Separation,Flip,Radius,Crossing,alpha,triangle_count,vertex_count,failure");
+  std::ostringstream row;
+  row << job_id << ',' << job_index << ',' << descriptor_path.generic_string() << ',' << years << ','
+      << end_node_strands << ',' << strand_count << ',' << input_hash << ',' << (succeeded ? 1 : 0) << ','
+      << totals.value();
+  summary.AppendRow(
+      row.str(),
+      "job_id,job_index,descriptor,years,end_node_strands,growth_strand_count,input_hash,succeeded," + stats_header);
 }
 
 struct CliConfig {
@@ -651,7 +687,9 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
   } else {
     for (const auto& cli_id : cfg.experiment_cli_ids) {
       const auto it = std::find_if(available_experiments.begin(), available_experiments.end(),
-                                   [&](const VolumetricTreeExperiment& experiment) { return experiment.cli_id == cli_id; });
+                                   [&](const VolumetricTreeExperiment& experiment) {
+                                     return experiment.cli_id == cli_id;
+                                   });
       if (it == available_experiments.end()) {
         std::cerr << "Unknown experiment '" << cli_id << "'. Use --list-experiments.\n";
         return 1;
@@ -678,7 +716,8 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
     return 1;
   }
 
-  const auto pool = using_experiments ? std::vector<std::filesystem::path>{} : ListBatchTreeDescriptors(cfg.descriptor_dir);
+  const auto pool =
+      using_experiments ? std::vector<std::filesystem::path>{} : ListBatchTreeDescriptors(cfg.descriptor_dir);
   if (!using_experiments && !cfg.descriptor_from_cli && pool.empty()) {
     std::cerr << "No .tree descriptors in pool " << cfg.descriptor_dir.string() << "\n";
     return 1;
@@ -689,12 +728,11 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
     run_cfg << ConfigToJson(cfg, argv_record, pool).dump(2);
   }
 
-  std::ofstream catalog(cfg.out_dir / "catalog.csv");
-  catalog << "job_id,descriptor,descriptor_source,years,years_source,end_node_strands,end_node_strands_source,"
-             "job_seed,growth_seed,subdivision_seed,strand_count,input_hash,succeeded,mesh_buffer,error\n";
-
-  std::ofstream stats_summary(cfg.out_dir / "meshing_statistics_summary.csv");
-  bool stats_summary_header_written = false;
+  LockedCsvWriter catalog(cfg.out_dir / "catalog.csv",
+                          "job_id,descriptor,descriptor_source,years,years_source,end_node_strands,"
+                          "end_node_strands_source,job_seed,growth_seed,subdivision_seed,strand_count,input_hash,"
+                          "succeeded,mesh_buffer,error");
+  LockedCsvWriter stats_summary(cfg.out_dir / "meshing_statistics_summary.csv");
 
   application.Start(false);
 
@@ -875,8 +913,8 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
     const auto stats_csv = FindLatestMeshingStatisticsCsv(job_dir);
     if (!stats_csv.empty()) {
       job_inputs["meshing_statistics"] = stats_csv.generic_string();
-      AppendMeshingStatisticsSummaryRow(stats_summary, stats_summary_header_written, stats_csv, job_id, job_index,
-                                        descriptor_path, years, end_node_strands, strand_count, input_hash, succeeded);
+      AppendMeshingStatisticsSummaryRow(stats_summary, stats_csv, job_id, job_index, descriptor_path, years,
+                                        end_node_strands, strand_count, input_hash, succeeded);
     } else if (cfg.meshing_settings.collect_meshing_statistics) {
       // Cache-hit remesh skip or failed meshing leaves no per-tree CSV.
       EVOENGINE_WARNING("TreeBatch: no meshing_statistics*.csv in " << job_dir.string());
@@ -894,15 +932,15 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
       ji << job_inputs.dump(2);
     }
 
-    catalog << job_id << ',' << descriptor_path.generic_string() << ',' << descriptor_source << ',' << years << ','
-            << years_source << ',' << end_node_strands << ',' << strands_source << ',' << job_seed << ',' << growth_seed
-            << ',' << subdivision_seed << ',' << strand_count << ',' << input_hash << ',' << (succeeded ? "1" : "0")
-            << ',' << mesh_buffer_bin.generic_string() << ',' << '"' << error << '"' << '\n';
+    std::ostringstream catalog_row;
+    catalog_row << job_id << ',' << descriptor_path.generic_string() << ',' << descriptor_source << ',' << years << ','
+                << years_source << ',' << end_node_strands << ',' << strands_source << ',' << job_seed << ','
+                << growth_seed << ',' << subdivision_seed << ',' << strand_count << ',' << input_hash << ','
+                << (succeeded ? "1" : "0") << ',' << mesh_buffer_bin.generic_string() << ',' << '"' << error << '"';
+    catalog.AppendRow(catalog_row.str());
   }
 
-  stats_summary.flush();
-
-  std::cout << "TreeBatchApp finished: " << (job_count - failures) << "/" << job_count << " succeeded. Out: "
-            << cfg.out_dir.string() << "\n";
+  std::cout << "TreeBatchApp finished: " << (job_count - failures) << "/" << job_count
+            << " succeeded. Out: " << cfg.out_dir.string() << "\n";
   return failures == 0 ? 0 : 2;
 }

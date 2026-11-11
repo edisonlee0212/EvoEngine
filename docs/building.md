@@ -184,6 +184,20 @@ The `bin` folder contains installed app executables plus runtime libraries, PDBs
 
 Post-build steps also copy engine resources, Service resources, runtime libraries, PDBs when available, runtime packages, and `imgui.ini` beside build-tree binaries for fast local development. Targeted app and runtime package builds also refresh `out/install/vs2026-x64/bin`, so this install-bin folder is the stable local runtime location for manual testing even when you build individual targets instead of the full install preset.
 
+### Parallel Sibling Builds
+
+Because targeted builds refresh the install `bin` folder, building while an installed app is running (for example a long `TreeBatchApp` experiment) fails on locked files or swaps binaries under the running process. Use the `vs2026-x64-alt` preset for a second, fully isolated tree:
+
+```bat
+cmake --preset vs2026-x64-alt
+cmake --build out/build/vs2026-x64-alt --config RelWithDebInfo --target TreeBatchApp
+out\install\vs2026-x64-alt\bin\TreeBatchApp.exe --help
+```
+
+The helper scripts take the same switch: `python Scripts/install_apps.py --alt` and `python Scripts/build_project.py --alt` (shorthand for `--preset vs2026-x64-alt`).
+
+Build and install dirs are named after the preset (`out/build/<preset>`, `out/install/<preset>`). Add more siblings in an untracked `CMakeUserPresets.json` by inheriting the hidden `vs2026-x64-base` preset with a new name. Runtime data that lives in the project (for example `Metadata/` and `MeshBuffers/` caches) is still shared between trees.
+
 ## VSCode On Windows
 
 VSCode should use `CMakePresets.json` through the CMake Tools extension.

@@ -4,15 +4,14 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
 
+from cmake_presets import add_preset_arguments, build_dir_for_preset, load_cmake_presets
 from vcpkg_utils import (
     prepare_build_dir_for_toolchain,
     resolve_optional_cgal_vcpkg,
@@ -36,36 +35,6 @@ def run_step(name: str, command: list[str]) -> None:
     completed = subprocess.run(command, cwd=repo_root())
     if completed.returncode != 0:
         raise SystemExit(completed.returncode)
-
-
-def load_cmake_presets(root: Path) -> dict[str, Any]:
-    presets_path = root / "CMakePresets.json"
-    if not presets_path.exists():
-        raise SystemExit(f"Missing CMakePresets.json: {presets_path}")
-    return json.loads(presets_path.read_text(encoding="utf-8"))
-
-
-def expand_preset_path(value: str, root: Path) -> Path:
-    expanded = value.replace("${sourceDir}", str(root))
-    path = Path(expanded)
-    if not path.is_absolute():
-        path = root / path
-    return path.resolve()
-
-
-def configure_preset(presets: dict[str, Any], name: str) -> dict[str, Any]:
-    for preset in presets.get("configurePresets", []):
-        if preset.get("name") == name:
-            return preset
-    raise SystemExit(f"Configure preset not found: {name}")
-
-
-def build_dir_for_preset(root: Path, preset_name: str) -> Path:
-    preset = configure_preset(load_cmake_presets(root), preset_name)
-    binary_dir = preset.get("binaryDir")
-    if not binary_dir:
-        raise SystemExit(f"Configure preset '{preset_name}' does not define binaryDir.")
-    return expand_preset_path(binary_dir, root)
 
 
 def clean_build_dir(root: Path, build_dir: Path) -> None:
@@ -98,11 +67,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Generate the EvoEngine Visual Studio solution without building binaries."
     )
-    parser.add_argument(
-        "--preset",
-        default="vs2026-x64",
-        help="CMake configure preset to use. Defaults to vs2026-x64.",
-    )
+    add_preset_arguments(parser)
     parser.add_argument(
         "--clean",
         action="store_true",
@@ -129,7 +94,7 @@ def main() -> int:
 
     args = parse_args()
     root = repo_root()
-    build_dir = build_dir_for_preset(root, args.preset)
+    build_dir = build_dir_for_preset(root, load_cmake_presets(root), args.preset)
 
     if args.clean:
         clean_build_dir(root, build_dir)
