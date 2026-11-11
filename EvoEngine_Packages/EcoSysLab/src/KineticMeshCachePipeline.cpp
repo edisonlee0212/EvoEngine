@@ -35,15 +35,16 @@ bool eco_sys_lab_package::ExportPrecomputeStrandTreeJob(
     const bool fixed_subdivision_seed, const std::string& meshing_buffer_description,
     const std::string& statistics_experiment_tag, const std::filesystem::path& strand_tree_path,
     const std::filesystem::path& job_path, const std::filesystem::path& stats_csv_path,
-    const std::filesystem::path& log_path, const int workers,
-    std::shared_ptr<DynamicStrands>* out_dynamic_strands, std::string* out_input_hash) {
+    const std::filesystem::path& log_path, const int workers, std::shared_ptr<DynamicStrands>* out_dynamic_strands,
+    std::string* out_input_hash) {
   const bool previous_dry_run = DsKineticVoronoiMeshing::meshing_settings.dry_run_strand_tree_only;
   try {
     const std::string experiment_tag =
         SanitizeExperimentTag(statistics_experiment_tag.empty() ? "precompute" : statistics_experiment_tag);
 
     // Capture before dry-run disables collection; worker remeshes when stats are requested.
-    const bool force_remesh_for_stats = DsKineticVoronoiMeshing::meshing_settings.collect_meshing_statistics;
+    const auto requested = DsKineticVoronoiMeshing::meshing_settings;
+    const bool force_remesh_for_stats = requested.collect_meshing_statistics;
 
     DsKineticVoronoiMeshing::meshing_settings.meshing_buffer_description = meshing_buffer_description;
     DsKineticVoronoiMeshing::meshing_settings.override_meshing_buffer = false;
@@ -116,6 +117,15 @@ bool eco_sys_lab_package::ExportPrecomputeStrandTreeJob(
     job << "branch_alpha_cutoff=" << DsKineticVoronoiMeshing::meshing_settings.branch_alpha_cutoff << "\n";
     job << "look_ahead=" << DsKineticVoronoiMeshing::meshing_settings.look_ahead << "\n";
     job << "workers=" << std::max(1, workers) << "\n";
+    // Hash-relevant mesher settings must reach the worker so MeshBuffers match the in-process result.
+    job << "start_section=" << requested.start_section << "\n";
+    job << "parallelize_branches=" << requested.parallelize_independent_runtime_branches << "\n";
+    job << "store_mesh_metadata=" << requested.store_mesh_metadata << "\n";
+    job << "collect_statistics=" << requested.collect_meshing_statistics << "\n";
+    job << "flush_statistics_each_section=" << requested.flush_meshing_statistics_each_section << "\n";
+    job << "debug_svg=" << requested.debug_svg << "\n";
+    job << "check_intersections=" << requested.check_intersections << "\n";
+    job << "incremental_meshes=" << requested.export_incremental_meshes << "\n";
 
     const std::string& input_hash = dynamic_strands->kinetic_voronoi_meshing->last_meshing_input_hash_;
     if (input_hash.empty()) {

@@ -17,6 +17,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 #ifdef _WIN32
 #  include <share.h>
@@ -195,7 +196,9 @@ struct CliConfig {
 
   std::string meshing = "kinetic";
   int mesh_workers = 4;
-  int max_concurrent_mesh = 1;
+  int job_processes = 0;           // 0 = run jobs in this process; N > 0 = up to N TreeBatchApp child processes
+  int worker_job = -1;             // internal: run only this job index (child of --job-processes)
+  bool master_seed_fixed = false;  // internal: seed handed down by the parent, not a CLI --seed
 
   TreeBatchObjExportSettings obj{};
   TreeBatchMeshingSettings meshing_settings{};
@@ -213,7 +216,7 @@ struct CliConfig {
 void PrintUsage() {
   std::cerr
       << "Usage: TreeBatchApp <options>\n"
-      << "  Headless EcoSysLab batch: grow trees, Kinetic Voronoi mesh in-process, export OBJs.\n"
+      << "  Headless EcoSysLab batch: grow trees, Kinetic Voronoi mesh, export OBJs (optionally N jobs in parallel).\n"
       << "  With no arguments (or --help): print this message and exit; nothing is grown or meshed.\n"
       << "\n"
       << "Modes (growth sampling)\n"
@@ -233,7 +236,7 @@ void PrintUsage() {
       << "  --out                <project>/Metadata/batch_jobs/<timestamp>/\n"
       << "  --descriptor-dir     TreeDescriptors/Basic  (random *.tree, skip RootSystem*)\n"
       << "  segment length      min 0.005 / max 0.01\n"
-      << "  --meshing kinetic    --mesh-workers 4  --max-concurrent-mesh 1\n"
+      << "  --meshing kinetic    --mesh-workers 4  --job-processes 0\n"
       << "  meshing cutoffs     alpha 10 / branch-alpha 10 / look-ahead 0 / spline-tension 1\n"
       << "  OBJ export          on: bark.obj, full_combined.obj, full_by_segment.obj\n"
       << "\n"
@@ -252,6 +255,10 @@ void PrintUsage() {
       << "  --incremental-meshes   (Combined OBJ after each section under <job>/incremental_meshes/)\n"
       << "  --no-parallelize-branches  (serial kinetic schedule after a runtime-branch cut; default is parallel)\n"
       << "  --mesh-workers N  --export-obj / --no-export-obj\n"
+      << "  --job-processes N    (run up to N jobs at once, each in its own TreeBatchApp process: growth, strands,\n"
+      << "                        meshing, OBJ export. 0 = all jobs in this process. A failed or crashed job is\n"
+      << "                        noted in catalog.csv and the run continues. Child output: <job>/job.log)\n"
+      << "  --worker-job <k> --worker-master-seed <u32>  (internal: one job of a --job-processes run)\n"
       << "  --experiment <cli_id>  (repeatable; load Assets/VolumetricExperiments/*.yml)\n"
       << "  --all-experiments      --list-experiments\n"
       << "  --help\n"
@@ -264,6 +271,7 @@ void PrintUsage() {
       << "Examples\n"
       << "  TreeBatchApp --test --count 1 --seed 0\n"
       << "  TreeBatchApp --count 10 --seed 42 --out D:/batch/run1\n"
+      << "  TreeBatchApp --count 20 --job-processes 4 --mesh-workers 2\n"
       << "  TreeBatchApp --experiment OakThickStump100\n"
       << "  TreeBatchApp --experiment OakThickStump100 --debug-svg\n"
       << "  TreeBatchApp --experiment SmallTrunk --start 15\n"
@@ -483,10 +491,19 @@ ParseArgsResult ParseArgs(const int argc, char** argv, CliConfig& cfg, std::vect
       if (!need("--mesh-workers"))
         return ParseArgsResult::Error;
       cfg.mesh_workers = std::max(1, std::stoi(value));
-    } else if (arg == "--max-concurrent-mesh") {
-      if (!need("--max-concurrent-mesh"))
+    } else if (arg == "--job-processes") {
+      if (!need("--job-processes"))
         return ParseArgsResult::Error;
-      cfg.max_concurrent_mesh = std::max(1, std::stoi(value));
+      cfg.job_processes = std::max(0, std::stoi(value));
+    } else if (arg == "--worker-job") {
+      if (!need("--worker-job"))
+        return ParseArgsResult::Error;
+      cfg.worker_job = std::stoi(value);
+    } else if (arg == "--worker-master-seed") {
+      if (!need("--worker-master-seed"))
+        return ParseArgsResult::Error;
+      cfg.master_seed = static_cast<uint32_t>(std::stoul(value));
+      cfg.master_seed_fixed = true;
     } else if (arg == "--export-obj") {
       cfg.obj.export_obj = true;
     } else if (arg == "--no-export-obj") {
@@ -562,7 +579,7 @@ ParseArgsResult ParseArgs(const int argc, char** argv, CliConfig& cfg, std::vect
     }
   }
 
-  if (!cfg.master_seed_from_cli) {
+  if (!cfg.master_seed_from_cli && !cfg.master_seed_fixed) {
     cfg.master_seed = std::random_device{}();
   }
   return ParseArgsResult::Run;
@@ -608,6 +625,7 @@ json ConfigToJson(const CliConfig& cfg, const std::vector<std::string>& argv_rec
   j["incremental_meshes"] = cfg.meshing_settings.export_incremental_meshes;
   j["parallelize_independent_runtime_branches"] = cfg.meshing_settings.parallelize_independent_runtime_branches;
   j["mesh_workers"] = cfg.mesh_workers;
+  j["job_processes"] = cfg.job_processes;
   j["obj"] = {{"export_obj", cfg.obj.export_obj},
               {"export_bark", cfg.obj.export_bark},
               {"export_full_combined", cfg.obj.export_full_combined},
@@ -617,11 +635,297 @@ json ConfigToJson(const CliConfig& cfg, const std::vector<std::string>& argv_rec
   return j;
 }
 
+/// One batch job: run in this process (@ref RunBatchJobInProcess) or by a TreeBatchApp child (--worker-job).
+struct BatchJob {
+  int index = 0;
+  std::string id;
+  std::filesystem::path dir;
+  const VolumetricTreeExperiment* experiment = nullptr;
+  std::filesystem::path descriptor_path;
+  std::string descriptor_source = "cli";
+  std::string years_source = "cli";
+  std::string strands_source = "cli";
+  float years = 0.f;
+  int growth_iterations = 0;
+  int end_node_strands = 0;
+  uint32_t job_seed = 0;
+  uint32_t growth_seed = 0;
+  uint32_t subdivision_seed = 0;
+  size_t strand_count = 0;
+  std::string input_hash;
+  std::filesystem::path mesh_buffer_bin;
+  bool succeeded = false;
+  std::string error;
+  json inputs;
+  PrecomputeWorkerProcess process;  // child process when dispatched
+};
+
+/// Derive job @p index's inputs from the master seed (identical in parent and child). Experiment
+/// overrides are applied to @p cfg, as they were before jobs could run in child processes.
+BatchJob PrepareBatchJob(CliConfig& cfg, const int index, const std::vector<VolumetricTreeExperiment>& experiments,
+                         const std::vector<std::filesystem::path>& pool) {
+  BatchJob job;
+  job.index = index;
+  job.job_seed = MixSeed(cfg.master_seed, static_cast<uint32_t>(index), 1u);
+  job.growth_seed = MixSeed(cfg.master_seed, static_cast<uint32_t>(index), 2u);
+  job.subdivision_seed = MixSeed(cfg.master_seed, static_cast<uint32_t>(index), 3u);
+  std::mt19937 rng(job.job_seed);
+
+  job.experiment = experiments.empty() ? nullptr : &experiments[static_cast<size_t>(index)];
+  job.descriptor_path = cfg.descriptor;
+  job.years = cfg.years;
+  job.end_node_strands = cfg.end_node_strands;
+
+  if (const VolumetricTreeExperiment* experiment = job.experiment) {
+    job.descriptor_path = experiment->tree_descriptor_path;
+    job.descriptor_source = "experiment";
+    if (!cfg.years_from_cli) {
+      job.years = experiment->growth_years;
+      job.growth_iterations = experiment->growth_iterations;
+      job.years_source = "experiment";
+    }
+    if (!cfg.end_node_strands_from_cli) {
+      job.end_node_strands = experiment->end_node_strands;
+      job.strands_source = "experiment";
+    }
+    if (!cfg.alpha_cutoff_from_cli) {
+      cfg.meshing_settings.alpha_cutoff = experiment->alpha_cutoff;
+    }
+    if (!cfg.branch_alpha_cutoff_from_cli) {
+      cfg.meshing_settings.branch_alpha_cutoff = experiment->branch_alpha_cutoff;
+    }
+    if (!cfg.spline_tension_from_cli) {
+      cfg.meshing_settings.spline_tension = experiment->spline_tension;
+    }
+    if (!cfg.min_segment_length_from_cli) {
+      cfg.min_segment_length = experiment->min_segment_length;
+    }
+    if (!cfg.max_segment_length_from_cli) {
+      cfg.max_segment_length = experiment->max_segment_length;
+    }
+    if (!cfg.master_seed_from_cli) {
+      job.growth_seed = static_cast<uint32_t>(experiment->seed);
+    }
+  } else {
+    if (!cfg.descriptor_from_cli) {
+      std::uniform_int_distribution<size_t> pick(0, pool.size() - 1);
+      job.descriptor_path = pool[pick(rng)];
+      job.descriptor_source = "random";
+    }
+    if (!cfg.years_from_cli) {
+      std::uniform_real_distribution<float> years_dist(cfg.years_min, cfg.years_max);
+      job.years = years_dist(rng);
+      job.years_source = "random";
+    }
+    if (!cfg.end_node_strands_from_cli) {
+      std::uniform_int_distribution<int> strands_dist(cfg.end_node_strands_min, cfg.end_node_strands_max);
+      job.end_node_strands = strands_dist(rng);
+      job.strands_source = "random";
+    }
+  }
+
+  job.id =
+      MakeJobFolderName(index, job.descriptor_path, job.years, job.experiment ? job.experiment->cli_id : std::string{});
+  job.dir = cfg.out_dir / job.id;
+  std::error_code ec;
+  std::filesystem::create_directories(job.dir, ec);
+
+  json& inputs = job.inputs;
+  inputs["job_index"] = index;
+  inputs["job_id"] = job.id;
+  inputs["job_seed"] = job.job_seed;
+  inputs["growth_seed"] = job.growth_seed;
+  inputs["subdivision_seed"] = job.subdivision_seed;
+  inputs["descriptor"] = job.descriptor_path.generic_string();
+  inputs["descriptor_source"] = job.descriptor_source;
+  inputs["years"] = job.years;
+  inputs["years_source"] = job.years_source;
+  inputs["growth_iterations"] = job.growth_iterations;
+  if (job.experiment) {
+    inputs["experiment"] = job.experiment->cli_id;
+  }
+  inputs["end_node_strands"] = job.end_node_strands;
+  inputs["end_node_strands_source"] = job.strands_source;
+  inputs["min_segment_length"] = cfg.min_segment_length;
+  inputs["max_segment_length"] = cfg.max_segment_length;
+  inputs["alpha_cutoff"] = cfg.meshing_settings.alpha_cutoff;
+  inputs["branch_alpha_cutoff"] = cfg.meshing_settings.branch_alpha_cutoff;
+  inputs["look_ahead"] = cfg.meshing_settings.look_ahead;
+  inputs["start_section"] = cfg.meshing_settings.start_section;
+  inputs["mesh_workers"] = cfg.mesh_workers;
+  inputs["meshing"] = cfg.meshing;
+  inputs["max_strands"] = cfg.max_strands;
+  inputs["test"] = cfg.test_mode;
+  return job;
+}
+
+std::string CsvQuote(std::string value) {
+  std::replace(value.begin(), value.end(), '\n', ' ');
+  std::replace(value.begin(), value.end(), '\r', ' ');
+  std::string out = "\"";
+  for (const char c : value) {
+    out += c == '"' ? "\"\"" : std::string(1, c);
+  }
+  return out + '"';
+}
+
+/// Last line of @p path containing @p needle, capped for CSV notes. '\r' progress-bar updates count as lines.
+std::string LastLogLine(const std::filesystem::path& path, const std::string& needle) {
+  std::ifstream in(path);
+  std::string line;
+  std::string last;
+  while (std::getline(in, line)) {
+    std::istringstream segments(line);
+    std::string segment;
+    while (std::getline(segments, segment, '\r')) {
+      if (segment.find(needle) != std::string::npos) {
+        last = segment;
+      }
+    }
+  }
+  constexpr size_t kMaxLength = 300;
+  return last.size() > kMaxLength ? last.substr(0, kMaxLength) + "..." : last;
+}
+
+/// Child exited: adopt the results it wrote to job_inputs.json, or turn a crash into a catalog note.
+void CompleteChildJob(BatchJob& job, const PrecomputeWorkerPollResult& poll) {
+  const bool exited_normally =
+      poll.status == PrecomputeWorkerPollStatus::Exited && (poll.exit_code == 0 || poll.exit_code == 2);
+  try {
+    std::ifstream in(job.dir / "job_inputs.json");
+    const json child = json::parse(in);
+    if (exited_normally && child.contains("succeeded")) {
+      job.inputs = child;
+      job.succeeded = child.value("succeeded", false);
+      job.error = child.value("error", std::string{});
+      job.strand_count = child.value("strand_count", size_t{0});
+      job.input_hash = child.value("input_hash", std::string{});
+      job.mesh_buffer_bin = child.value("mesh_buffer", std::string{});
+      return;
+    }
+  } catch (const std::exception&) {
+    // Missing or partial job_inputs.json: the child died before finishing the job.
+  }
+  job.succeeded = false;
+  job.error = poll.status == PrecomputeWorkerPollStatus::Lost
+                  ? "Job process lost"
+                  : "Job process exited with code " + std::to_string(poll.exit_code);
+  // Last kinDS / EvoEngine error before the crash.
+  std::string detail = LastLogLine(job.dir / "job.log", "ERROR");
+  if (detail.empty()) {
+    detail = LastLogLine(job.dir / "job.log", "Error");
+  }
+  job.error += (detail.empty() ? "" : ": " + detail) + " (see job.log)";
+}
+
+/// Record results (and the job's meshing statistics CSV) in <job>/job_inputs.json.
+void WriteJobInputs(BatchJob& job, const CliConfig& cfg) {
+  const auto stats_csv = FindLatestMeshingStatisticsCsv(job.dir);
+  if (!stats_csv.empty()) {
+    job.inputs["meshing_statistics"] = stats_csv.generic_string();
+  } else if (cfg.meshing_settings.collect_meshing_statistics) {
+    // Cache-hit remesh skip or failed meshing leaves no per-tree CSV.
+    EVOENGINE_WARNING("TreeBatch: no meshing_statistics*.csv in " << job.dir.string());
+  }
+  job.inputs["succeeded"] = job.succeeded;
+  job.inputs["error"] = job.error;
+  if (cfg.obj.export_obj) {
+    job.inputs["bark_obj"] = (job.dir / "bark.obj").generic_string();
+    job.inputs["full_combined_obj"] = (job.dir / "full_combined.obj").generic_string();
+    job.inputs["full_by_segment_obj"] = (job.dir / "full_by_segment.obj").generic_string();
+  }
+  std::ofstream ji(job.dir / "job_inputs.json");
+  ji << job.inputs.dump(2);
+}
+
+/// Append the job's catalog and meshing-summary rows (parent process only).
+void AppendJobRows(const BatchJob& job, LockedCsvWriter& catalog, LockedCsvWriter& stats_summary) {
+  if (job.inputs.contains("meshing_statistics")) {
+    AppendMeshingStatisticsSummaryRow(stats_summary, job.inputs["meshing_statistics"].get<std::string>(), job.id,
+                                      job.index, job.descriptor_path, job.years, job.end_node_strands, job.strand_count,
+                                      job.input_hash, job.succeeded);
+  }
+  std::ostringstream row;
+  row << job.id << ',' << job.descriptor_path.generic_string() << ',' << job.descriptor_source << ',' << job.years
+      << ',' << job.years_source << ',' << job.end_node_strands << ',' << job.strands_source << ',' << job.job_seed
+      << ',' << job.growth_seed << ',' << job.subdivision_seed << ',' << job.strand_count << ',' << job.input_hash
+      << ',' << (job.succeeded ? "1" : "0") << ',' << job.mesh_buffer_bin.generic_string() << ','
+      << CsvQuote(job.error);
+  catalog.AppendRow(row.str());
+}
+
 void PumpUntilGrowthDone(Application& application, const EcoSysLabLayer& layer) {
   while (layer.IsAutoGrowing()) {
     if (!application.Loop()) {
       break;
     }
+  }
+}
+
+/// Grow, build strands, mesh and export OBJs for @p job; failures land in job.error.
+void RunBatchJobInProcess(BatchJob& job, const CliConfig& cfg, Application& application, const EcoSysLabLayer& eco,
+                          const std::filesystem::path& working_dir) {
+  json& inputs = job.inputs;
+  std::string& error = job.error;
+  ApplyTreeBatchMeshingSettings(cfg.meshing_settings);
+  try {
+    const auto descriptor = LoadTreeDescriptorForBatch(job.descriptor_path);
+    if (!descriptor) {
+      throw std::runtime_error("Failed to load descriptor " + job.descriptor_path.string());
+    }
+
+    Entity tree_entity{};
+    if (!BeginBatchTreeGrowth(descriptor, job.years, job.growth_iterations, static_cast<int>(job.growth_seed),
+                              job.end_node_strands, tree_entity, &error, job.experiment)) {
+      throw std::runtime_error(error.empty() ? "BeginBatchTreeGrowth failed" : error);
+    }
+    if (job.experiment) {
+      ApplyTreeBatchMeshingSettings(cfg.meshing_settings);
+    }
+    PumpUntilGrowthDone(application, eco);
+
+    StrandModel strand_model;
+    const int max_strands_cap = cfg.test_mode ? cfg.max_strands : -1;
+    if (!FinishBatchTreeGrowth(tree_entity, strand_model, job.strand_count, max_strands_cap, &error)) {
+      throw std::runtime_error(error.empty() ? "FinishBatchTreeGrowth failed" : error);
+    }
+    inputs["strand_count"] = job.strand_count;
+
+    DynamicStrandsInitializeParameters init{};
+    init.min_segment_length = cfg.min_segment_length;
+    init.max_segment_length = cfg.max_segment_length;
+    init.root_transform = application.GetActiveScene()->GetDataComponent<GlobalTransform>(tree_entity);
+    init.meshing_type = MeshingType::KineticVoronoi;
+
+    const auto stats_csv_base = job.dir / "meshing_statistics.csv";
+    inputs["meshing_statistics_base"] = stats_csv_base.generic_string();
+    if (cfg.meshing_settings.debug_svg) {
+      inputs["debug_svg"] = (job.dir / "debug_svg").generic_string();
+    }
+    inputs["check_intersections"] = cfg.meshing_settings.check_intersections;
+    if (cfg.meshing_settings.check_intersections) {
+      inputs["intersection_errors"] = (job.dir / "intersection_errors.csv").generic_string();
+    }
+    if (cfg.meshing_settings.export_incremental_meshes) {
+      inputs["incremental_meshes"] = (job.dir / "incremental_meshes").generic_string();
+    }
+    inputs["parallelize_independent_runtime_branches"] = cfg.meshing_settings.parallelize_independent_runtime_branches;
+
+    std::shared_ptr<DynamicStrands> dynamic_strands;
+    if (!RunBatchKineticMeshing(strand_model, init, static_cast<int>(job.subdivision_seed), "TreeBatchApp " + job.id,
+                                job.id, stats_csv_base, cfg.mesh_workers, dynamic_strands, job.input_hash, &error)) {
+      throw std::runtime_error(error.empty() ? "RunBatchKineticMeshing failed" : error);
+    }
+    inputs["input_hash"] = job.input_hash;
+    job.mesh_buffer_bin = working_dir / "MeshBuffers" / (job.input_hash + ".bin");
+    inputs["mesh_buffer"] = job.mesh_buffer_bin.generic_string();
+    if (!ExportBatchObjs(dynamic_strands, job.mesh_buffer_bin, job.dir, cfg.obj, &error)) {
+      throw std::runtime_error(error.empty() ? "OBJ export failed" : error);
+    }
+    job.succeeded = true;
+  } catch (const std::exception& ex) {
+    error = ex.what();
+    job.succeeded = false;
   }
 }
 
@@ -709,6 +1013,8 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
   if (cfg.out_dir.empty()) {
     cfg.out_dir = cfg.project_path.parent_path() / "Metadata" / "batch_jobs" / TimestampNow();
   }
+  // Absolute so job paths in logs/JSON and handed to --job-processes children are unambiguous.
+  cfg.out_dir = std::filesystem::absolute(cfg.out_dir);
   std::error_code ec;
   std::filesystem::create_directories(cfg.out_dir, ec);
   if (ec) {
@@ -721,6 +1027,25 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
   if (!using_experiments && !cfg.descriptor_from_cli && pool.empty()) {
     std::cerr << "No .tree descriptors in pool " << cfg.descriptor_dir.string() << "\n";
     return 1;
+  }
+
+  const std::filesystem::path working_dir = cfg.project_path.parent_path();
+  const int job_count = using_experiments ? static_cast<int>(selected_experiments.size()) : cfg.count;
+
+  // Child of --job-processes: run one job, write <job>/job_inputs.json; the parent owns the top-level files.
+  if (cfg.worker_job >= 0) {
+    if (cfg.worker_job >= job_count) {
+      std::cerr << "--worker-job " << cfg.worker_job << " out of range (" << job_count << " jobs)\n";
+      return 1;
+    }
+    BatchJob job = PrepareBatchJob(cfg, cfg.worker_job, selected_experiments, pool);
+    application.Start(false);
+    RunBatchJobInProcess(job, cfg, application, *eco, working_dir);
+    WriteJobInputs(job, cfg);
+    if (!job.succeeded) {
+      std::cerr << "TreeBatch job " << job.id << " failed: " << job.error << "\n";
+    }
+    return job.succeeded ? 0 : 2;
   }
 
   {
@@ -737,208 +1062,64 @@ EVOENGINE_PACKAGE_EXPORT int EcoSysLabRunTreeBatch(const int argc, char** argv) 
   application.Start(false);
 
   int failures = 0;
-  const std::filesystem::path working_dir = cfg.project_path.parent_path();
-  const int job_count = using_experiments ? static_cast<int>(selected_experiments.size()) : cfg.count;
+  std::vector<BatchJob> running;
+  const auto finish = [&](BatchJob& job) {
+    if (!job.succeeded) {
+      ++failures;
+      std::cerr << "TreeBatch job " << job.id << " failed: " << job.error << "\n";
+    }
+    WriteJobInputs(job, cfg);
+    AppendJobRows(job, catalog, stats_summary);
+  };
+  // Finish exited children; block until at most @p max_running are still running.
+  const auto reap_children = [&](const size_t max_running) {
+    for (;;) {
+      for (auto it = running.begin(); it != running.end();) {
+        const PrecomputeWorkerPollResult poll = PollPrecomputeWorkerProcess(it->process);
+        if (poll.status == PrecomputeWorkerPollStatus::StillRunning) {
+          ++it;
+          continue;
+        }
+        CompleteChildJob(*it, poll);
+        finish(*it);
+        it = running.erase(it);
+      }
+      if (running.size() <= max_running) {
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  };
+  // Children repeat our arguments; later flags override earlier ones. Same working directory, so
+  // relative paths (project, descriptors) resolve identically.
+  const auto child_args = [&](const int job_index) {
+    std::vector<std::string> args = argv_record;
+    args.insert(args.end(), {"--out", cfg.out_dir.string(), "--job-processes", "0", "--worker-job",
+                             std::to_string(job_index), "--worker-master-seed", std::to_string(cfg.master_seed)});
+    return args;
+  };
 
   for (int job_index = 0; job_index < job_count; ++job_index) {
-    const uint32_t job_seed = MixSeed(cfg.master_seed, static_cast<uint32_t>(job_index), 1u);
-    uint32_t growth_seed = MixSeed(cfg.master_seed, static_cast<uint32_t>(job_index), 2u);
-    const uint32_t subdivision_seed = MixSeed(cfg.master_seed, static_cast<uint32_t>(job_index), 3u);
-    std::mt19937 rng(job_seed);
-
-    const VolumetricTreeExperiment* experiment =
-        using_experiments ? &selected_experiments[static_cast<size_t>(job_index)] : nullptr;
-
-    std::string descriptor_source = "cli";
-    std::filesystem::path descriptor_path = cfg.descriptor;
-    std::string years_source = "cli";
-    float years = cfg.years;
-    int growth_iterations = 0;
-    std::string strands_source = "cli";
-    int end_node_strands = cfg.end_node_strands;
-
-    if (experiment) {
-      descriptor_path = experiment->tree_descriptor_path;
-      descriptor_source = "experiment";
-      if (!cfg.years_from_cli) {
-        years = experiment->growth_years;
-        growth_iterations = experiment->growth_iterations;
-        years_source = "experiment";
-      }
-      if (!cfg.end_node_strands_from_cli) {
-        end_node_strands = experiment->end_node_strands;
-        strands_source = "experiment";
-      }
-      if (!cfg.alpha_cutoff_from_cli) {
-        cfg.meshing_settings.alpha_cutoff = experiment->alpha_cutoff;
-      }
-      if (!cfg.branch_alpha_cutoff_from_cli) {
-        cfg.meshing_settings.branch_alpha_cutoff = experiment->branch_alpha_cutoff;
-      }
-      if (!cfg.spline_tension_from_cli) {
-        cfg.meshing_settings.spline_tension = experiment->spline_tension;
-      }
-      if (!cfg.min_segment_length_from_cli) {
-        cfg.min_segment_length = experiment->min_segment_length;
-      }
-      if (!cfg.max_segment_length_from_cli) {
-        cfg.max_segment_length = experiment->max_segment_length;
-      }
-      if (!cfg.master_seed_from_cli) {
-        growth_seed = static_cast<uint32_t>(experiment->seed);
-      }
-    } else {
-      if (!cfg.descriptor_from_cli) {
-        std::uniform_int_distribution<size_t> pick(0, pool.size() - 1);
-        descriptor_path = pool[pick(rng)];
-        descriptor_source = "random";
-      }
-      if (!cfg.years_from_cli) {
-        std::uniform_real_distribution<float> years_dist(cfg.years_min, cfg.years_max);
-        years = years_dist(rng);
-        years_source = "random";
-      }
-      if (!cfg.end_node_strands_from_cli) {
-        std::uniform_int_distribution<int> strands_dist(cfg.end_node_strands_min, cfg.end_node_strands_max);
-        end_node_strands = strands_dist(rng);
-        strands_source = "random";
-      }
+    BatchJob job = PrepareBatchJob(cfg, job_index, selected_experiments, pool);
+    if (cfg.job_processes <= 0) {
+      RunBatchJobInProcess(job, cfg, application, *eco, working_dir);
+      finish(job);
+      continue;
     }
-
-    const std::string job_id =
-        MakeJobFolderName(job_index, descriptor_path, years, experiment ? experiment->cli_id : std::string{});
-    const std::filesystem::path job_dir = cfg.out_dir / job_id;
-    std::filesystem::create_directories(job_dir, ec);
-
-    json job_inputs;
-    job_inputs["job_index"] = job_index;
-    job_inputs["job_id"] = job_id;
-    job_inputs["job_seed"] = job_seed;
-    job_inputs["growth_seed"] = growth_seed;
-    job_inputs["subdivision_seed"] = subdivision_seed;
-    job_inputs["descriptor"] = descriptor_path.generic_string();
-    job_inputs["descriptor_source"] = descriptor_source;
-    job_inputs["years"] = years;
-    job_inputs["years_source"] = years_source;
-    job_inputs["growth_iterations"] = growth_iterations;
-    if (experiment) {
-      job_inputs["experiment"] = experiment->cli_id;
+    reap_children(static_cast<size_t>(cfg.job_processes - 1));
+    std::error_code remove_ec;
+    std::filesystem::remove(job.dir / "job_inputs.json", remove_ec);  // only the child's result counts
+    std::string spawn_error;
+    if (!SpawnSiblingProcess("TreeBatchApp", child_args(job_index), job.dir / "job.log",
+                             std::filesystem::current_path(), job.process, &spawn_error)) {
+      job.error = "Failed to spawn job process: " + spawn_error;
+      finish(job);
+      continue;
     }
-    job_inputs["end_node_strands"] = end_node_strands;
-    job_inputs["end_node_strands_source"] = strands_source;
-    job_inputs["min_segment_length"] = cfg.min_segment_length;
-    job_inputs["max_segment_length"] = cfg.max_segment_length;
-    job_inputs["alpha_cutoff"] = cfg.meshing_settings.alpha_cutoff;
-    job_inputs["branch_alpha_cutoff"] = cfg.meshing_settings.branch_alpha_cutoff;
-    job_inputs["look_ahead"] = cfg.meshing_settings.look_ahead;
-    job_inputs["start_section"] = cfg.meshing_settings.start_section;
-    job_inputs["mesh_workers"] = cfg.mesh_workers;
-    job_inputs["meshing"] = cfg.meshing;
-    job_inputs["max_strands"] = cfg.max_strands;
-    job_inputs["test"] = cfg.test_mode;
-
-    bool succeeded = false;
-    std::string error;
-    std::string input_hash;
-    size_t strand_count = 0;
-    std::filesystem::path mesh_buffer_bin;
-
-    ApplyTreeBatchMeshingSettings(cfg.meshing_settings);
-
-    try {
-      const auto descriptor = LoadTreeDescriptorForBatch(descriptor_path);
-      if (!descriptor) {
-        throw std::runtime_error("Failed to load descriptor " + descriptor_path.string());
-      }
-
-      Entity tree_entity{};
-      if (!BeginBatchTreeGrowth(descriptor, years, growth_iterations, static_cast<int>(growth_seed), end_node_strands,
-                                tree_entity, &error, experiment)) {
-        throw std::runtime_error(error.empty() ? "BeginBatchTreeGrowth failed" : error);
-      }
-      if (experiment) {
-        ApplyTreeBatchMeshingSettings(cfg.meshing_settings);
-      }
-      PumpUntilGrowthDone(application, *eco);
-
-      StrandModel strand_model;
-      const int max_strands_cap = cfg.test_mode ? cfg.max_strands : -1;
-      if (!FinishBatchTreeGrowth(tree_entity, strand_model, strand_count, max_strands_cap, &error)) {
-        throw std::runtime_error(error.empty() ? "FinishBatchTreeGrowth failed" : error);
-      }
-      job_inputs["strand_count"] = strand_count;
-
-      DynamicStrandsInitializeParameters init{};
-      init.min_segment_length = cfg.min_segment_length;
-      init.max_segment_length = cfg.max_segment_length;
-      init.root_transform = application.GetActiveScene()->GetDataComponent<GlobalTransform>(tree_entity);
-      init.meshing_type = MeshingType::KineticVoronoi;
-
-      const auto stats_csv_base = job_dir / "meshing_statistics.csv";
-      job_inputs["meshing_statistics_base"] = stats_csv_base.generic_string();
-      if (cfg.meshing_settings.debug_svg) {
-        job_inputs["debug_svg"] = (job_dir / "debug_svg").generic_string();
-      }
-      job_inputs["check_intersections"] = cfg.meshing_settings.check_intersections;
-      if (cfg.meshing_settings.check_intersections) {
-        job_inputs["intersection_errors"] = (job_dir / "intersection_errors.csv").generic_string();
-      }
-      if (cfg.meshing_settings.export_incremental_meshes) {
-        job_inputs["incremental_meshes"] = (job_dir / "incremental_meshes").generic_string();
-      }
-      job_inputs["parallelize_independent_runtime_branches"] =
-          cfg.meshing_settings.parallelize_independent_runtime_branches;
-      std::shared_ptr<DynamicStrands> dynamic_strands;
-      if (!RunBatchKineticMeshing(strand_model, init, static_cast<int>(subdivision_seed), "TreeBatchApp " + job_id,
-                                  job_id, stats_csv_base, cfg.mesh_workers, dynamic_strands, input_hash, &error)) {
-        throw std::runtime_error(error.empty() ? "RunBatchKineticMeshing failed" : error);
-      }
-      job_inputs["input_hash"] = input_hash;
-
-      mesh_buffer_bin = working_dir / "MeshBuffers" / (input_hash + ".bin");
-      job_inputs["mesh_buffer"] = mesh_buffer_bin.generic_string();
-
-      if (!ExportBatchObjs(dynamic_strands, mesh_buffer_bin, job_dir, cfg.obj, &error)) {
-        throw std::runtime_error(error.empty() ? "OBJ export failed" : error);
-      }
-
-      succeeded = true;
-    } catch (const std::exception& ex) {
-      error = ex.what();
-      succeeded = false;
-      ++failures;
-      std::cerr << "TreeBatch job " << job_id << " failed: " << error << "\n";
-    }
-
-    const auto stats_csv = FindLatestMeshingStatisticsCsv(job_dir);
-    if (!stats_csv.empty()) {
-      job_inputs["meshing_statistics"] = stats_csv.generic_string();
-      AppendMeshingStatisticsSummaryRow(stats_summary, stats_csv, job_id, job_index, descriptor_path, years,
-                                        end_node_strands, strand_count, input_hash, succeeded);
-    } else if (cfg.meshing_settings.collect_meshing_statistics) {
-      // Cache-hit remesh skip or failed meshing leaves no per-tree CSV.
-      EVOENGINE_WARNING("TreeBatch: no meshing_statistics*.csv in " << job_dir.string());
-    }
-
-    job_inputs["succeeded"] = succeeded;
-    job_inputs["error"] = error;
-    if (cfg.obj.export_obj) {
-      job_inputs["bark_obj"] = (job_dir / "bark.obj").generic_string();
-      job_inputs["full_combined_obj"] = (job_dir / "full_combined.obj").generic_string();
-      job_inputs["full_by_segment_obj"] = (job_dir / "full_by_segment.obj").generic_string();
-    }
-    {
-      std::ofstream ji(job_dir / "job_inputs.json");
-      ji << job_inputs.dump(2);
-    }
-
-    std::ostringstream catalog_row;
-    catalog_row << job_id << ',' << descriptor_path.generic_string() << ',' << descriptor_source << ',' << years << ','
-                << years_source << ',' << end_node_strands << ',' << strands_source << ',' << job_seed << ','
-                << growth_seed << ',' << subdivision_seed << ',' << strand_count << ',' << input_hash << ','
-                << (succeeded ? "1" : "0") << ',' << mesh_buffer_bin.generic_string() << ',' << '"' << error << '"';
-    catalog.AppendRow(catalog_row.str());
+    EVOENGINE_LOG("TreeBatch: started " << job.id << " in child process pid=" << job.process.pid);
+    running.push_back(std::move(job));
   }
+  reap_children(0);
 
   std::cout << "TreeBatchApp finished: " << (job_count - failures) << "/" << job_count
             << " succeeded. Out: " << cfg.out_dir.string() << "\n";

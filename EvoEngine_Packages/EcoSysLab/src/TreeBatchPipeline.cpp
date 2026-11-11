@@ -1,10 +1,8 @@
 #include "TreeBatchPipeline.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <fstream>
 #include <random>
-#include <thread>
 
 #include "Application.hpp"
 #include "AssetManager.hpp"
@@ -188,18 +186,26 @@ bool eco_sys_lab_package::BeginBatchTreeGrowth(const std::shared_ptr<TreeDescrip
     }
     return false;
   }
+  // Each job starts from a fresh world: no previous trees, new Climate/Soil, simulated clock at 0
+  // (the climate reads the month from it), so a job's tree depends only on its own seed.
+  std::vector<Entity> stale;
+  if (const std::vector<Entity>* trees = scene->UnsafeGetPrivateComponentOwnersList<Tree>()) {
+    stale = *trees;
+  }
+  if (const auto climate = EcoSysLabLayer::FindClimate().lock()) {
+    stale.push_back(climate->GetOwner());
+  }
+  if (const auto soil = EcoSysLabLayer::FindSoil().lock()) {
+    stale.push_back(soil->GetOwner());
+  }
+  for (const Entity& e : stale) {
+    if (scene->IsEntityValid(e)) {
+      scene->DeleteEntity(e);
+    }
+  }
+  layer->ResetAllTrees(nullptr);
   if (!EnsureBatchClimateAndSoil(error_message)) {
     return false;
-  }
-
-  // Remove previous batch trees so Climate/Soil stay but growth stays isolated.
-  if (const std::vector<Entity>* trees = scene->UnsafeGetPrivateComponentOwnersList<Tree>()) {
-    std::vector<Entity> copy = *trees;
-    for (const Entity& e : copy) {
-      if (scene->IsEntityValid(e)) {
-        scene->DeleteEntity(e);
-      }
-    }
   }
 
   out_tree_entity = scene->CreateEntity("TreeBatchTree");
@@ -260,19 +266,21 @@ bool eco_sys_lab_package::FinishBatchTreeGrowth(const Entity& tree_entity, Stran
   EVOENGINE_LOG("TreeBatch: BuildStrandModel produced " << out_strand_count << " strands");
   if (max_strands >= 0 && static_cast<int>(out_strand_count) > max_strands) {
     if (error_message) {
-      *error_message = "strand_count " + std::to_string(out_strand_count) + " exceeds max_strands " +
-                       std::to_string(max_strands);
+      *error_message =
+          "strand_count " + std::to_string(out_strand_count) + " exceeds max_strands " + std::to_string(max_strands);
     }
     return false;
   }
   return true;
 }
 
-bool eco_sys_lab_package::RunBatchKineticMeshing(
-    StrandModel& strand_model, DynamicStrandsInitializeParameters initialize_parameters, const int subdivision_seed,
-    const std::string& description, const std::string& experiment_tag, const std::filesystem::path& stats_csv_path,
-    const int mesh_workers, std::shared_ptr<DynamicStrands>& out_dynamic_strands, std::string& out_input_hash,
-    std::string* error_message) {
+bool eco_sys_lab_package::RunBatchKineticMeshing(StrandModel& strand_model,
+                                                 DynamicStrandsInitializeParameters initialize_parameters,
+                                                 const int subdivision_seed, const std::string& description,
+                                                 const std::string& experiment_tag,
+                                                 const std::filesystem::path& stats_csv_path, const int mesh_workers,
+                                                 std::shared_ptr<DynamicStrands>& out_dynamic_strands,
+                                                 std::string& out_input_hash, std::string* error_message) {
   initialize_parameters.meshing_type = MeshingType::KineticVoronoi;
   out_dynamic_strands.reset();
   out_input_hash.clear();
@@ -346,8 +354,7 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(
     }
 
     EVOENGINE_LOG("TreeBatch: meshing " << experiment_tag << " in-process (workers=" << std::max(1, mesh_workers)
-                                        << ", start_section=" << ms.start_section
-                                        << ", parallelize_branches="
+                                        << ", start_section=" << ms.start_section << ", parallelize_branches="
                                         << (ms.parallelize_independent_runtime_branches ? 1 : 0)
                                         << ", collect_stats=" << (ms.collect_meshing_statistics ? 1 : 0)
                                         << ", debug_svg=" << (ms.debug_svg ? 1 : 0)
@@ -360,8 +367,7 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(
       EVOENGINE_LOG("TreeBatch: writing intersection errors to " << ms.intersection_errors_csv_path.generic_string());
     }
     if (ms.export_incremental_meshes) {
-      EVOENGINE_LOG("TreeBatch: writing incremental meshes to "
-                    << ms.incremental_meshes_output_root.generic_string());
+      EVOENGINE_LOG("TreeBatch: writing incremental meshes to " << ms.incremental_meshes_output_root.generic_string());
     }
 
     DsMaterials materials;
@@ -411,64 +417,6 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(
     }
     EVOENGINE_ERROR("RunBatchKineticMeshing failed (unknown exception).");
     return false;
-  }
-}
-
-bool eco_sys_lab_package::ExportBatchStrandTreeJob(
-    StrandModel& strand_model, DynamicStrandsInitializeParameters initialize_parameters, const int subdivision_seed,
-    const std::string& description, const std::string& experiment_tag, const std::filesystem::path& strand_tree_path,
-    const std::filesystem::path& job_path, const std::filesystem::path& stats_csv_path,
-    const std::filesystem::path& log_path, const int mesh_workers,
-    std::shared_ptr<DynamicStrands>& out_dynamic_strands, std::string& out_input_hash, std::string* error_message) {
-  initialize_parameters.meshing_type = MeshingType::KineticVoronoi;
-  out_dynamic_strands.reset();
-  out_input_hash.clear();
-  if (!ExportPrecomputeStrandTreeJob(strand_model, initialize_parameters, subdivision_seed, true, description,
-                                     experiment_tag, strand_tree_path, job_path, stats_csv_path, log_path, mesh_workers,
-                                     &out_dynamic_strands, &out_input_hash)) {
-    if (error_message) {
-      *error_message = "ExportPrecomputeStrandTreeJob failed";
-    }
-    return false;
-  }
-  return true;
-}
-
-bool eco_sys_lab_package::RunBatchMeshingWorker(const std::filesystem::path& job_path,
-                                                const std::filesystem::path& log_path,
-                                                const std::filesystem::path& working_directory, int* out_exit_code,
-                                                std::string* error_message) {
-  PrecomputeWorkerProcess process;
-  std::string spawn_error;
-  if (!SpawnPrecomputeWorkerProcess(job_path, log_path, working_directory, process, &spawn_error)) {
-    if (error_message) {
-      *error_message = spawn_error.empty() ? "Failed to spawn KineticMeshPrecomputeApp" : spawn_error;
-    }
-    return false;
-  }
-
-  for (;;) {
-    const PrecomputeWorkerPollResult poll = PollPrecomputeWorkerProcess(process);
-    if (poll.status == PrecomputeWorkerPollStatus::StillRunning) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      continue;
-    }
-    if (poll.status == PrecomputeWorkerPollStatus::Lost) {
-      if (error_message) {
-        *error_message = "Meshing worker process lost";
-      }
-      return false;
-    }
-    if (out_exit_code) {
-      *out_exit_code = poll.exit_code;
-    }
-    if (poll.exit_code != 0) {
-      if (error_message) {
-        *error_message = "Meshing worker exited with code " + std::to_string(poll.exit_code);
-      }
-      return false;
-    }
-    return true;
   }
 }
 

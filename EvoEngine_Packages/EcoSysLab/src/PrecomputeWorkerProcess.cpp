@@ -44,12 +44,31 @@ std::filesystem::path HostExecutableDirectory() {
 #  endif
 }
 
-std::filesystem::path WorkerExecutablePath(const std::filesystem::path& exe_dir) {
+std::filesystem::path SiblingExecutablePath(const std::filesystem::path& exe_dir, const std::string& exe_name) {
 #  ifdef _WIN32
-  return exe_dir / "KineticMeshPrecomputeApp.exe";
+  return exe_dir / (exe_name + ".exe");
 #  else
-  return exe_dir / "KineticMeshPrecomputeApp";
+  return exe_dir / exe_name;
 #  endif
+}
+#endif
+
+#ifdef _WIN32
+/// Quote one argument so CommandLineToArgvW / the MSVC CRT parse it back unchanged.
+std::string QuoteWindowsArgument(const std::string& argument) {
+  std::string out = "\"";
+  size_t backslashes = 0;
+  for (const char c : argument) {
+    if (c == '\\') {
+      ++backslashes;
+      continue;
+    }
+    out.append(c == '"' ? backslashes * 2 + 1 : backslashes, '\\');
+    backslashes = 0;
+    out += c;
+  }
+  out.append(backslashes * 2, '\\');
+  return out + '"';
 }
 #endif
 
@@ -80,8 +99,9 @@ bool AssignToKillOnCloseJob(HANDLE process) {
   return AssignProcessToJobObject(job, process) == TRUE;
 }
 #elif defined(__linux__)
-[[noreturn]] void ChildApplyParentDeathAndExec(std::string worker_exe, std::string job_path, std::string working_dir,
-                                               const int log_fd, const pid_t parent_pid) {
+/// Runs in the forked child: only async-signal-safe calls, argv prepared by the parent.
+[[noreturn]] void ChildApplyParentDeathAndExec(char* const* argv, const char* working_dir, const int log_fd,
+                                               const pid_t parent_pid) {
   if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) {
     _exit(127);
   }
@@ -95,10 +115,10 @@ bool AssignToKillOnCloseJob(HANDLE process) {
       close(log_fd);
     }
   }
-  if (!working_dir.empty() && chdir(working_dir.c_str()) != 0) {
+  if (working_dir[0] != '\0' && chdir(working_dir) != 0) {
     _exit(127);
   }
-  execl(worker_exe.c_str(), worker_exe.c_str(), "--job", job_path.c_str(), static_cast<char*>(nullptr));
+  execv(argv[0], argv);
   _exit(127);
 }
 #endif
@@ -134,34 +154,42 @@ void PrecomputeWorkerProcess::Reset() {
 bool SpawnPrecomputeWorkerProcess(const std::filesystem::path& job_file, const std::filesystem::path& log_file,
                                   const std::filesystem::path& working_directory, PrecomputeWorkerProcess& out_process,
                                   std::string* error_message) {
-  out_process.Reset();
-
-#if !defined(_WIN32) && !defined(__linux__)
-  SetError(error_message, "Precompute workers require Windows or Linux.");
-  return false;
-#else
   if (job_file.empty() || !std::filesystem::exists(job_file)) {
+    out_process.Reset();
     SetError(error_message, "job file missing: " + job_file.string());
     return false;
   }
+  return SpawnSiblingProcess("KineticMeshPrecomputeApp", {"--job", job_file.string()}, log_file, working_directory,
+                             out_process, error_message);
+}
 
+bool SpawnSiblingProcess(const std::string& exe_name, const std::vector<std::string>& args,
+                         const std::filesystem::path& log_file, const std::filesystem::path& working_directory,
+                         PrecomputeWorkerProcess& out_process, std::string* error_message) {
+  out_process.Reset();
+
+#if !defined(_WIN32) && !defined(__linux__)
+  SetError(error_message, "Worker processes require Windows or Linux.");
+  return false;
+#else
   const std::filesystem::path exe_dir = HostExecutableDirectory();
   if (exe_dir.empty()) {
     SetError(error_message, "failed to resolve host executable directory");
     return false;
   }
-  const std::filesystem::path worker_exe = WorkerExecutablePath(exe_dir);
+  const std::filesystem::path worker_exe = SiblingExecutablePath(exe_dir, exe_name);
   if (!std::filesystem::exists(worker_exe)) {
-    SetError(error_message, "worker missing beside editor: " + worker_exe.string());
+    SetError(error_message, "worker missing beside host executable: " + worker_exe.string());
     return false;
   }
 
   std::filesystem::path cwd = working_directory.empty() ? exe_dir : working_directory;
 
 #  ifdef _WIN32
-  std::ostringstream cmd;
-  cmd << '"' << worker_exe.string() << '"' << " --job \"" << job_file.string() << '"';
-  std::string cmdline = cmd.str();
+  std::string cmdline = QuoteWindowsArgument(worker_exe.string());
+  for (const std::string& arg : args) {
+    cmdline += ' ' + QuoteWindowsArgument(arg);
+  }
 
   SECURITY_ATTRIBUTES sa{};
   sa.nLength = sizeof(sa);
@@ -214,6 +242,15 @@ bool SpawnPrecomputeWorkerProcess(const std::filesystem::path& job_file, const s
     log_fd = open(log_file.string().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
   }
 
+  std::vector<std::string> argv_storage{worker_exe.string()};
+  argv_storage.insert(argv_storage.end(), args.begin(), args.end());
+  std::vector<char*> c_argv;
+  for (std::string& arg : argv_storage) {
+    c_argv.push_back(arg.data());
+  }
+  c_argv.push_back(nullptr);
+  const std::string cwd_string = cwd.string();
+
   const pid_t parent_pid = getpid();
   const pid_t child = fork();
   if (child < 0) {
@@ -225,7 +262,7 @@ bool SpawnPrecomputeWorkerProcess(const std::filesystem::path& job_file, const s
     return false;
   }
   if (child == 0) {
-    ChildApplyParentDeathAndExec(worker_exe.string(), job_file.string(), cwd.string(), log_fd, parent_pid);
+    ChildApplyParentDeathAndExec(c_argv.data(), cwd_string.c_str(), log_fd, parent_pid);
   }
   if (log_fd >= 0) {
     close(log_fd);

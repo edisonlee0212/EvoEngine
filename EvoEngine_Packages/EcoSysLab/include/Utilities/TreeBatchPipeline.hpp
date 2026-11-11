@@ -56,7 +56,8 @@ void ApplyTreeBatchMeshingSettings(const TreeBatchMeshingSettings& settings);
 [[nodiscard]] bool EnsureBatchClimateAndSoil(std::string* error_message = nullptr);
 
 /// Load a shoot tree descriptor; returns null if missing or has no shoot descriptor.
-[[nodiscard]] std::shared_ptr<TreeDescriptor> LoadTreeDescriptorForBatch(const std::filesystem::path& relative_or_absolute);
+[[nodiscard]] std::shared_ptr<TreeDescriptor> LoadTreeDescriptorForBatch(
+    const std::filesystem::path& relative_or_absolute);
 
 /// Enumerate sorted project-relative `.tree` paths under @p descriptor_dir (skip RootSystem*).
 [[nodiscard]] std::vector<std::filesystem::path> ListBatchTreeDescriptors(const std::filesystem::path& descriptor_dir);
@@ -69,8 +70,9 @@ void ApplyTreeBatchMeshingSettings(const TreeBatchMeshingSettings& settings);
                                         const VolumetricTreeExperiment* experiment = nullptr);
 
 /// After growth: BuildStrandModel, count strands, optionally enforce @p max_strands (use <0 to skip).
-[[nodiscard]] bool FinishBatchTreeGrowth(const Entity& tree_entity, StrandModel& out_strand_model, size_t& out_strand_count,
-                                         int max_strands = -1, std::string* error_message = nullptr);
+[[nodiscard]] bool FinishBatchTreeGrowth(const Entity& tree_entity, StrandModel& out_strand_model,
+                                         size_t& out_strand_count, int max_strands = -1,
+                                         std::string* error_message = nullptr);
 
 /// Grow-path meshing: initialize DynamicStrands and run Kinetic Voronoi in-process (no StrandTree job / worker).
 [[nodiscard]] bool RunBatchKineticMeshing(StrandModel& strand_model,
@@ -80,22 +82,6 @@ void ApplyTreeBatchMeshingSettings(const TreeBatchMeshingSettings& settings);
                                           const std::filesystem::path& stats_csv_path, int mesh_workers,
                                           std::shared_ptr<DynamicStrands>& out_dynamic_strands,
                                           std::string& out_input_hash, std::string* error_message = nullptr);
-
-/// Export StrandTree + job.txt for KineticMeshPrecomputeApp (dry-run, no Vulkan).
-[[nodiscard]] bool ExportBatchStrandTreeJob(StrandModel& strand_model,
-                                            DynamicStrandsInitializeParameters initialize_parameters, int subdivision_seed,
-                                            const std::string& description, const std::string& experiment_tag,
-                                            const std::filesystem::path& strand_tree_path,
-                                            const std::filesystem::path& job_path,
-                                            const std::filesystem::path& stats_csv_path,
-                                            const std::filesystem::path& log_path, int mesh_workers,
-                                            std::shared_ptr<DynamicStrands>& out_dynamic_strands, std::string& out_input_hash,
-                                            std::string* error_message = nullptr);
-
-/// Spawn KineticMeshPrecomputeApp and block until exit.
-[[nodiscard]] bool RunBatchMeshingWorker(const std::filesystem::path& job_path, const std::filesystem::path& log_path,
-                                         const std::filesystem::path& working_directory, int* out_exit_code = nullptr,
-                                         std::string* error_message = nullptr);
 
 /// Load MeshBuffers meshlets, prepare bark, write bark + material/texture full OBJs (CPU, no Upload).
 [[nodiscard]] bool ExportBatchObjs(const std::shared_ptr<DynamicStrands>& dynamic_strands,
