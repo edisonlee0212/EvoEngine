@@ -162,7 +162,7 @@ public struct SegmentPair {
   public int rotational_lock;
 };
 
-public static const uint BUNDLE_MAX_CONNECTION = 64u;
+public static const uint BUNDLE_MAX_CONNECTION = 128u;
 public struct SegmentData {
   public float4 particle0_position_correction;
   public float4 particle1_position_correction;

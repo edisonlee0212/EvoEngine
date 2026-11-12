@@ -58,6 +58,7 @@ void eco_sys_lab_package::ApplyTreeBatchMeshingSettings(const TreeBatchMeshingSe
   ms.debug_svg = settings.debug_svg;
   ms.check_intersections = settings.check_intersections;
   ms.parallelize_independent_runtime_branches = settings.parallelize_independent_runtime_branches;
+  ms.recompute_segment_pairs = settings.recompute_segment_pairs;
   ms.export_incremental_meshes = settings.export_incremental_meshes;
   ms.collect_meshing_statistics = settings.collect_meshing_statistics;
   ms.flush_meshing_statistics_each_section = settings.flush_statistics_each_section;
@@ -294,6 +295,7 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(StrandModel& strand_model,
   const auto previous_debug_svg_root = ms.debug_svg_output_root;
   const bool previous_incremental_meshes = ms.export_incremental_meshes;
   const auto previous_incremental_meshes_root = ms.incremental_meshes_output_root;
+  const auto previous_radius_debug_log = ms.radius_complementary_debug_log_path;
   const size_t previous_workers = ms.kinds_parallel_for_workers;
   const auto previous_stats_csv = ms.meshing_statistics_csv_path;
   const auto previous_intersection_csv = ms.intersection_errors_csv_path;
@@ -309,6 +311,7 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(StrandModel& strand_model,
     ms.debug_svg_output_root = previous_debug_svg_root;
     ms.export_incremental_meshes = previous_incremental_meshes;
     ms.incremental_meshes_output_root = previous_incremental_meshes_root;
+    ms.radius_complementary_debug_log_path = previous_radius_debug_log;
     ms.kinds_parallel_for_workers = previous_workers;
     ms.meshing_statistics_csv_path = previous_stats_csv;
     ms.intersection_errors_csv_path = previous_intersection_csv;
@@ -339,6 +342,8 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(StrandModel& strand_model,
     if (ms.export_incremental_meshes) {
       ms.incremental_meshes_output_root = job_dir / "incremental_meshes";
     }
+    // Per job: --job-processes children would interleave lines in one shared file.
+    ms.radius_complementary_debug_log_path = job_dir / "radius_complementary_debug.jsonl";
 
     if (!stats_csv_path.empty()) {
       std::error_code ec;

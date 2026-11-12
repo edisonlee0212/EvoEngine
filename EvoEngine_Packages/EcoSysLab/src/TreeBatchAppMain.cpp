@@ -254,6 +254,8 @@ void PrintUsage() {
       << "  --check-intersections  (unique Delaunay-Voronoi segment errors -> <job>/intersection_errors.csv)\n"
       << "  --incremental-meshes   (Combined OBJ after each section under <job>/incremental_meshes/)\n"
       << "  --no-parallelize-branches  (serial kinetic schedule after a runtime-branch cut; default is parallel)\n"
+      << "  --recompute-segment-pairs  (rebuild physics segment pairs from mesh adjacency; lateral pairs beyond the\n"
+      << "                              per-segment slot limit are pruned by smallest contact area)\n"
       << "  --mesh-workers N  --export-obj / --no-export-obj\n"
       << "  --job-processes N    (run up to N jobs at once, each in its own TreeBatchApp process: growth, strands,\n"
       << "                        meshing, OBJ export. 0 = all jobs in this process. A failed or crashed job is\n"
@@ -481,6 +483,8 @@ ParseArgsResult ParseArgs(const int argc, char** argv, CliConfig& cfg, std::vect
       cfg.meshing_settings.parallelize_independent_runtime_branches = false;
     } else if (arg == "--flush-statistics-each-section") {
       cfg.meshing_settings.flush_statistics_each_section = true;
+    } else if (arg == "--recompute-segment-pairs") {
+      cfg.meshing_settings.recompute_segment_pairs = true;
     } else if (arg == "--store-mesh-metadata") {
       cfg.meshing_settings.store_mesh_metadata = true;
     } else if (arg == "--no-store-mesh-metadata") {

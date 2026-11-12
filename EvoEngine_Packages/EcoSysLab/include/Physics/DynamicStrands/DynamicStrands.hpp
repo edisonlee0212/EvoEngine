@@ -38,7 +38,7 @@ class DsFungus;
 class DsStructuralDamage;
 class DsVelocityUpdate;
 
-#define BUNDLE_MAX_CONNECTION 64
+#define BUNDLE_MAX_CONNECTION 128
 #define HASH_GRID_CELL_SIZE 2 << 15
 
 /**

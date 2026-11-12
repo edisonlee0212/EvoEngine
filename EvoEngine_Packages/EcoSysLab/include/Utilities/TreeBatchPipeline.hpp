@@ -43,6 +43,7 @@ struct TreeBatchMeshingSettings {
   bool check_intersections = false;
   /// Default on (matches EcoSysLab kinetic meshing). --no-parallelize-branches disables it.
   bool parallelize_independent_runtime_branches = true;
+  bool recompute_segment_pairs = false;
   bool export_incremental_meshes = false;
   bool collect_meshing_statistics = true;
   bool flush_statistics_each_section = true;

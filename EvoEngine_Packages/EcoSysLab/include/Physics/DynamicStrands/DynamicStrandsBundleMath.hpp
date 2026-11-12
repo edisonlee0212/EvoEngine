@@ -2,6 +2,8 @@
 
 #include "glm/gtc/quaternion.hpp"
 
+#include <map>
+#include <utility>
 #include <vector>
 
 namespace eco_sys_lab_package {
@@ -78,5 +80,11 @@ void ApplyBundlePairCorrection(BundleRigidBodyState& body0, BundleRigidBodyState
 [[nodiscard]] std::vector<BundleCoarseEdge> BuildBundleCoarseEdges(const std::vector<uint32_t>& segment_slices,
                                                                    const std::vector<int32_t>& segment_groups,
                                                                    const std::vector<BundleCoarsePair>& pairs);
+/// Picks lateral pairs (lower id, higher id) by descending contact area. A pair takes a slot on both segments or on
+/// neither, so when a segment runs out of slots its smallest contacts are dropped from both neighbor lists. Slots
+/// [first_slot, max_slots) are available on each of the @p segment_count segments.
+[[nodiscard]] std::vector<std::pair<int, int>> SelectLateralSegmentPairs(
+    const std::map<std::pair<int, int>, double>& contact_areas, size_t segment_count, uint32_t first_slot,
+    uint32_t max_slots);
 
 }  // namespace eco_sys_lab_package

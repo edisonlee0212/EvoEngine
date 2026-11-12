@@ -271,3 +271,17 @@ TEST(DynamicStrandsBundle, XpbdComplianceScalesWithInverseTimestepSquared) {
   const float refined_correction = glm::abs(solve(1.f / 120.f) - .5f);
   EXPECT_LT(refined_correction, coarse_correction);
 }
+
+TEST(DynamicStrandsBundle, LateralPairsKeepLargestContactsWhenSlotsRunOut) {
+  // Two lateral slots (2 and 3) per segment; segment 0 touches three neighbors.
+  const std::map<std::pair<int, int>, double> areas{{{0, 1}, 3.0}, {{0, 2}, 1.0}, {{0, 3}, 2.0}};
+  const auto pairs = SelectLateralSegmentPairs(areas, 4, 2, 4);
+  EXPECT_EQ(pairs, (std::vector<std::pair<int, int>>{{0, 1}, {0, 3}}));
+}
+
+TEST(DynamicStrandsBundle, LateralPairDroppedOnBothSidesWhenEitherSideIsFull) {
+  // One lateral slot per segment: (1, 2) loses to (0, 1) on segment 1, so segment 2 keeps room for (2, 3).
+  const std::map<std::pair<int, int>, double> areas{{{0, 1}, 5.0}, {{1, 2}, 4.0}, {{2, 3}, 1.0}};
+  const auto pairs = SelectLateralSegmentPairs(areas, 4, 2, 3);
+  EXPECT_EQ(pairs, (std::vector<std::pair<int, int>>{{0, 1}, {2, 3}}));
+}

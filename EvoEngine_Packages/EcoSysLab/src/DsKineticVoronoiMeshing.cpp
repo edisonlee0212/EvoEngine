@@ -17,6 +17,7 @@
 #include <glm/gtx/norm.hpp>  // for length2()
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <queue>
@@ -37,6 +38,7 @@
 #include "DsIntersectionBoundaryMeshGroup.hpp"
 #include "DsKineticVoronoiVolumeUtils.hpp"
 #include "DynamicStrands.hpp"
+#include "DynamicStrandsBundleMath.hpp"
 #include "DynamicStrandsDemo.hpp"
 #include "DynamicStrandsInitializationParameters.hpp"
 #include "DynamicTreeStrands.hpp"
@@ -4632,12 +4634,13 @@ void DsKineticVoronoiMeshing::RecomputeSegmentPairs(const kinDS::TreeMesher& tre
     }
   }
 
-  // Collect physics-segment neighbors implied by meshlet face adjacency.
+  // Contact area per physics-segment neighbor implied by meshlet face adjacency.
   const auto collect_physics_neighbors = [&](const size_t meshing_segment_id) {
-    std::unordered_set<int> neighbors;
+    std::unordered_map<int, double> neighbors;
     if (meshing_segment_id >= meshes.size() || meshing_segment_id >= meshing_neighbor_indices.size()) {
       return neighbors;
     }
+    const auto& vertices = meshes[meshing_segment_id].getVertices();
     const auto& triangles = meshes[meshing_segment_id].getTriangles();
     const auto& face_neighbors = meshing_neighbor_indices[meshing_segment_id];
     for (size_t triangle_vertex_index = 0; triangle_vertex_index < triangles.size(); triangle_vertex_index += 3) {
@@ -4653,7 +4656,10 @@ void DsKineticVoronoiMeshing::RecomputeSegmentPairs(const kinDS::TreeMesher& tre
       const int physics_neighbor =
           static_cast<int>(meshing_to_physics_segment_indices[static_cast<size_t>(meshing_neighbor_segment_index)]);
       if (physics_neighbor >= 0) {
-        neighbors.insert(physics_neighbor);
+        const glm::dvec3& v0 = vertices[triangles[triangle_vertex_index]];
+        neighbors[physics_neighbor] +=
+            0.5 * glm::length(glm::cross(vertices[triangles[triangle_vertex_index + 1]] - v0,
+                                         vertices[triangles[triangle_vertex_index + 2]] - v0));
       }
     }
     return neighbors;
@@ -4738,8 +4744,9 @@ void DsKineticVoronoiMeshing::RecomputeSegmentPairs(const kinDS::TreeMesher& tre
         connection_size % 2 == 0 ? strand.end_segment_pair_handle - 1 : strand.end_segment_pair_handle;
   }
 
-  // Pass 2: remaining mesh neighbors as lateral pairs starting at slot 2.
-  std::vector<uint32_t> pair_slot_offsets(segment_data_list.size(), 2);
+  // Pass 2: remaining mesh neighbors as lateral pairs starting at slot 2, keyed (lower id, higher id) with the contact
+  // area seen from both sides.
+  std::map<std::pair<int, int>, double> lateral_contact_areas;
   for (size_t strand_id = 0; strand_id < physics_strand_to_segment_indices.size(); ++strand_id) {
     if (strand_id >= meshing_strand_to_segment_indices.size()) {
       continue;
@@ -4755,7 +4762,7 @@ void DsKineticVoronoiMeshing::RecomputeSegmentPairs(const kinDS::TreeMesher& tre
       const int below_physics_id = segment_no > 0 ? physics_segments[segment_no - 1] : -1;
       const int above_physics_id = segment_no + 1 < segment_count ? physics_segments[segment_no + 1] : -1;
 
-      for (const int physics_neighbor_id : collect_physics_neighbors(meshing_segments[segment_no])) {
+      for (const auto& [physics_neighbor_id, contact_area] : collect_physics_neighbors(meshing_segments[segment_no])) {
         if (physics_neighbor_id == physics_segment_id || physics_neighbor_id == below_physics_id ||
             physics_neighbor_id == above_physics_id) {
           continue;
@@ -4763,35 +4770,29 @@ void DsKineticVoronoiMeshing::RecomputeSegmentPairs(const kinDS::TreeMesher& tre
         if (physics_neighbor_id < 0 || static_cast<size_t>(physics_neighbor_id) >= segment_data_list.size()) {
           continue;
         }
-        // Create each undirected pair once.
-        if (physics_neighbor_id <= physics_segment_id) {
-          continue;
-        }
-
-        auto& first_slot = pair_slot_offsets[static_cast<size_t>(physics_segment_id)];
-        auto& second_slot = pair_slot_offsets[static_cast<size_t>(physics_neighbor_id)];
-        if (first_slot >= BUNDLE_MAX_CONNECTION || second_slot >= BUNDLE_MAX_CONNECTION) {
-          continue;
-        }
-
-        const int pair_handle = static_cast<int>(segment_pairs.size());
-        DynamicStrands::GpuSegmentPair segment_pair{};
-        segment_pair.segment0_handle = physics_segment_id;
-        segment_pair.segment1_handle = physics_neighbor_id;
-        segment_pairs.emplace_back(segment_pair);
-
-        segment_data_list[physics_segment_id].pair_handles[first_slot] = pair_handle;
-        segment_data_list[physics_neighbor_id].pair_handles[second_slot] = pair_handle;
-        ++first_slot;
-        ++second_slot;
+        lateral_contact_areas[std::minmax(physics_segment_id, physics_neighbor_id)] += contact_area;
       }
     }
+  }
+
+  const auto lateral_pairs =
+      SelectLateralSegmentPairs(lateral_contact_areas, segment_data_list.size(), 2, BUNDLE_MAX_CONNECTION);
+  std::vector<uint32_t> pair_slot_offsets(segment_data_list.size(), 2);
+  for (const auto& [segment0, segment1] : lateral_pairs) {
+    const int pair_handle = static_cast<int>(segment_pairs.size());
+    DynamicStrands::GpuSegmentPair segment_pair{};
+    segment_pair.segment0_handle = segment0;
+    segment_pair.segment1_handle = segment1;
+    segment_pairs.emplace_back(segment_pair);
+    segment_data_list[segment0].pair_handles[pair_slot_offsets[static_cast<size_t>(segment0)]++] = pair_handle;
+    segment_data_list[segment1].pair_handles[pair_slot_offsets[static_cast<size_t>(segment1)]++] = pair_handle;
   }
 
   EVOENGINE_LOG("Recomputed segment pairs from mesh: "
                 << dynamic_strands->connection_segment_pair_size << " vertical, "
                 << (segment_pairs.size() - dynamic_strands->connection_segment_pair_size) << " lateral (total "
-                << segment_pairs.size() << ").");
+                << segment_pairs.size() << "), " << lateral_contact_areas.size() - lateral_pairs.size()
+                << " lateral pruned (smallest contact area, " << BUNDLE_MAX_CONNECTION << " slots per segment).");
 }
 
 void DsKineticVoronoiMeshing::WriteMeshingFailureStatistics(const std::string& failure_message) {
@@ -4980,6 +4981,8 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
     tree_mesher_->getSettings().check_delaunay_voronoi_intersections = meshing_settings.check_intersections;
     tree_mesher_->getSettings().intersection_errors_csv_path = meshing_settings.intersection_errors_csv_path;
     tree_mesher_->getSettings().export_incremental_meshes = meshing_settings.export_incremental_meshes;
+    tree_mesher_->getSettings().radius_complementary_debug_log_path =
+        meshing_settings.radius_complementary_debug_log_path;
     if (!meshing_settings.incremental_meshes_output_root.empty()) {
       tree_mesher_->getSettings().incremental_meshes_output_dir = meshing_settings.incremental_meshes_output_root;
     }
@@ -5243,7 +5246,7 @@ void DsKineticVoronoiMeshing::PrepareSegmentMeshletsForGpu(
   kinDS::closeIntraMeshletTJunctions(meshes, meshing_neighbor_indices);
 
   // Write deferred meshing statistics with mesh counts taken after T-junction fixes (before bark edits).
-  if (meshing_settings.collect_meshing_statistics && tree_mesher_) {
+  if (meshing_settings.collect_meshing_statistics && tree_mesher_ && statistics_written_mesher_.lock() != tree_mesher_) {
     if (kinDS::Statistics* stats = tree_mesher_->getMeshingStatistics()) {
       if (!stats->empty() || !stats->eventList().empty()) {
         size_t triangle_count = 0;
@@ -5278,6 +5281,7 @@ void DsKineticVoronoiMeshing::PrepareSegmentMeshletsForGpu(
         }
         stats->setFilenameExperimentTag(std::move(experiment_tag));
         tree_mesher_->writeCollectedMeshingStatistics();
+        statistics_written_mesher_ = tree_mesher_;
         meshing_settings.meshing_statistics_experiment_name.clear();
       }
     }

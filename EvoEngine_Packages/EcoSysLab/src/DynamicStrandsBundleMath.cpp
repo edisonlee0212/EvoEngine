@@ -1,5 +1,6 @@
 #include "DynamicStrandsBundleMath.hpp"
 
+#include <algorithm>
 #include <map>
 
 namespace eco_sys_lab_package {
@@ -135,5 +136,26 @@ std::vector<BundleCoarseEdge> BuildBundleCoarseEdges(const std::vector<uint32_t>
   for (const auto& [slices, count] : counts)
     result.push_back({slices.first, slices.second, count});
   return result;
+}
+
+std::vector<std::pair<int, int>> SelectLateralSegmentPairs(const std::map<std::pair<int, int>, double>& contact_areas,
+                                                           const size_t segment_count, const uint32_t first_slot,
+                                                           const uint32_t max_slots) {
+  std::vector<std::pair<std::pair<int, int>, double>> candidates(contact_areas.begin(), contact_areas.end());
+  std::stable_sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
+    return a.second > b.second;
+  });
+  std::vector<uint32_t> next_slot(segment_count, first_slot);
+  std::vector<std::pair<int, int>> selected;
+  for (const auto& [segments, area] : candidates) {
+    auto& slot0 = next_slot[static_cast<size_t>(segments.first)];
+    auto& slot1 = next_slot[static_cast<size_t>(segments.second)];
+    if (slot0 < max_slots && slot1 < max_slots) {
+      ++slot0;
+      ++slot1;
+      selected.push_back(segments);
+    }
+  }
+  return selected;
 }
 }  // namespace eco_sys_lab_package

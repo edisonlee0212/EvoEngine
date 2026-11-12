@@ -124,6 +124,9 @@ class DsKineticVoronoiMeshing : public DsMeshing {
     bool export_incremental_meshes = false;
     /// Directory for incremental OBJ dumps. Empty uses kinDS default (@c incremental_meshes).
     std::filesystem::path incremental_meshes_output_root;
+    /// JSON-lines log of failed radius-complementary split lookups
+    /// (@ref TreeMesher::Settings::radius_complementary_debug_log_path). Empty writes nothing; not exposed in the UI.
+    std::filesystem::path radius_complementary_debug_log_path;
     /// When true, debug/failed OBJ dumps emit one object per interior/boundary contributor.
     bool export_separate_contributor_objects = true;
     /// When true, store JSON vertex/face metadata on meshlets (@ref TreeMesher::Settings::store_mesh_metadata).
@@ -265,6 +268,8 @@ class DsKineticVoronoiMeshing : public DsMeshing {
   std::vector<float> boundary_distances_by_vertex;
   std::shared_ptr<kinDS::StrandTree> strand_tree;
   std::shared_ptr<kinDS::TreeMesher> tree_mesher_;
+  // Mesher whose statistics were already written; later GPU preparations (e.g. OBJ export) must not write them again.
+  std::weak_ptr<kinDS::TreeMesher> statistics_written_mesher_;
   /// Pristine meshlets from the last meshing run (after T-junction/bark prepare, before intersection).
   std::vector<kinDS::VoronoiMesh> segment_meshlets_;
   /// Neighbor indices matching @ref segment_meshlets_ before intersection.
