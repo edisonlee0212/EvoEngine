@@ -2122,7 +2122,6 @@ glm::dvec3 ProfilePlaneGeometricNormal(const glm::dmat4& transform) {
  * Intersection point is the particular solution in span{nA, nB} (closest to the origin on the line),
  * satisfying nA·x + dA = 0 and nB·x + dB = 0 with d = -n·origin.
  *
- * NOTE: kinDS::PlaneProjector uses a different (incorrect) intersection formula; do not reuse it here.
  * @return false when planes are parallel / anti-parallel within @c kProfilePlaneHingeEps.
  */
 bool TryBuildProfilePlaneHinge(const glm::dmat4& plane_a, const glm::dmat4& plane_b, ProfilePlaneHinge& out) {
@@ -2601,7 +2600,7 @@ glm::dmat4 MixProfilePlaneTransforms(const glm::dmat4& lower, const glm::dmat4& 
   glm::dvec3 n_f = nA_col;
 
   // Keep in sync with ProfilePlaneMixUsesParallelFallback (profile-plane debug tags).
-  // Hinge geometry comes from TryBuildProfilePlaneHinge — not PlaneProjector (known bad m_p0).
+  // Hinge geometry comes from TryBuildProfilePlaneHinge.
   const bool use_parallel = ProfilePlaneMixUsesParallelFallback(lower, upper);
 
   if (use_parallel) {
