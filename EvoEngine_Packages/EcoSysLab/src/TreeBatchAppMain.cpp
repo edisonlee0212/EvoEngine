@@ -42,6 +42,13 @@ std::string SanitizeJobFolderToken(std::string token) {
   return token.empty() ? "tree" : token;
 }
 
+/// Growth years for CSV output; always with decimals (e.g. "4.0000", "1.7181").
+std::string FormatYears(const float years) {
+  std::ostringstream oss;
+  oss << std::fixed << std::setprecision(4) << years;
+  return oss.str();
+}
+
 std::string MakeJobFolderName(const int job_index, const std::filesystem::path& descriptor_path, const float years,
                               const std::string& experiment_cli_id) {
   if (!experiment_cli_id.empty()) {
@@ -114,20 +121,39 @@ std::optional<std::string> ReadCsvHeaderLine(const std::filesystem::path& stats_
   return header;
 }
 
-/// CSV kept open for the whole run; other processes may only read it (Windows share mode). Rows are appended
-/// and flushed one at a time under a mutex so concurrent jobs never interleave.
+/// CSV appended one row at a time: each row opens, writes and closes the file, so finished jobs show up immediately
+/// and another program (e.g. a spreadsheet viewer) may open it meanwhile. Rows that cannot be written because the file
+/// is locked stay queued, are retried on the next append and at destruction, and are reported instead of dropped.
 class LockedCsvWriter {
  public:
-  explicit LockedCsvWriter(const std::filesystem::path& path, const std::string& header = {})
-#ifdef _WIN32
-      : stream_(path, std::ios::out | std::ios::trunc, _SH_DENYWR)
-#else
-      : stream_(path, std::ios::out | std::ios::trunc)
-#endif
-  {
+  explicit LockedCsvWriter(std::filesystem::path path, const std::string& header = {}) : path_(std::move(path)) {
+    std::ofstream truncate(path_, std::ios::out | std::ios::trunc);
     if (!header.empty()) {
-      stream_ << header << '\n' << std::flush;
+      header_ = header;
+      pending_.push_back(header);
       header_written_ = true;
+      Flush();
+    }
+  }
+
+  ~LockedCsvWriter() {
+    std::lock_guard lock(mutex_);
+    // Give a viewer holding the file up to 10 s, then save the rows next to it instead of losing them.
+    for (int attempt = 0; attempt < 20 && !Flush(); ++attempt) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+    if (!pending_.empty()) {
+      std::filesystem::path fallback = path_;
+      fallback.replace_extension(".unwritten.csv");
+      std::ofstream out(fallback, std::ios::out | std::ios::trunc);
+      if (pending_.front() != header_) {
+        out << header_ << '\n';
+      }
+      for (const std::string& line : pending_) {
+        out << line << '\n';
+      }
+      std::cerr << "TreeBatch: " << path_.string() << " stayed locked; " << pending_.size() << " row(s) saved to "
+                << fallback.string() << "\n";
     }
   }
 
@@ -135,15 +161,43 @@ class LockedCsvWriter {
   void AppendRow(const std::string& row, const std::string& header = {}) {
     std::lock_guard lock(mutex_);
     if (!header_written_ && !header.empty()) {
-      stream_ << header << '\n';
+      header_ = header;
+      pending_.push_back(header);
       header_written_ = true;
     }
-    stream_ << row << '\n' << std::flush;
+    pending_.push_back(row);
+    if (!Flush()) {
+      std::cerr << "TreeBatch: " << path_.filename().string() << " is locked; " << pending_.size()
+                << " row(s) queued for retry\n";
+    }
   }
 
  private:
+  /// Appends all queued rows; returns false (keeping them queued) if the file cannot be written.
+  bool Flush() {
+    if (pending_.empty()) {
+      return true;
+    }
+    std::ostringstream text;
+    for (const std::string& line : pending_) {
+      text << line << '\n';
+    }
+#ifdef _WIN32
+    std::ofstream out(path_, std::ios::out | std::ios::app, _SH_DENYWR);
+#else
+    std::ofstream out(path_, std::ios::out | std::ios::app);
+#endif
+    if (!(out << text.str() << std::flush)) {
+      return false;
+    }
+    pending_.clear();
+    return true;
+  }
+
+  std::filesystem::path path_;
   std::mutex mutex_;
-  std::ofstream stream_;
+  std::vector<std::string> pending_;
+  std::string header_;
   bool header_written_ = false;
 };
 
@@ -160,7 +214,7 @@ void AppendMeshingStatisticsSummaryRow(LockedCsvWriter& summary, const std::file
       "section_id,runtime_branch_id,runtime_s,strand_count,branch_count,segment_count,Subdivision,Section,"
       "Separation,Flip,Radius,Crossing,alpha,triangle_count,vertex_count,failure");
   std::ostringstream row;
-  row << job_id << ',' << job_index << ',' << descriptor_path.generic_string() << ',' << years << ','
+  row << job_id << ',' << job_index << ',' << descriptor_path.generic_string() << ',' << FormatYears(years) << ','
       << end_node_strands << ',' << strand_count << ',' << input_hash << ',' << (succeeded ? 1 : 0) << ','
       << totals.value();
   summary.AppendRow(
@@ -838,8 +892,21 @@ void WriteJobInputs(BatchJob& job, const CliConfig& cfg) {
     job.inputs["full_combined_obj"] = (job.dir / "full_combined.obj").generic_string();
     job.inputs["full_by_segment_obj"] = (job.dir / "full_by_segment.obj").generic_string();
   }
-  std::ofstream ji(job.dir / "job_inputs.json");
-  ji << job.inputs.dump(2);
+  // Write to a temporary file and rename, so a failed write never leaves a truncated job_inputs.json.
+  const std::filesystem::path path = job.dir / "job_inputs.json";
+  const std::filesystem::path tmp = job.dir / "job_inputs.json.tmp";
+  bool written = false;
+  {
+    std::ofstream ji(tmp, std::ios::out | std::ios::trunc);
+    written = static_cast<bool>(ji << job.inputs.dump(2) << std::flush);
+  }
+  std::error_code ec;
+  if (written) {
+    std::filesystem::rename(tmp, path, ec);
+  }
+  if (!written || ec) {
+    EVOENGINE_WARNING("TreeBatch: could not write " << path.string() << (ec ? ": " + ec.message() : std::string{}));
+  }
 }
 
 /// Append the job's catalog and meshing-summary rows (parent process only).
@@ -850,10 +917,10 @@ void AppendJobRows(const BatchJob& job, LockedCsvWriter& catalog, LockedCsvWrite
                                       job.input_hash, job.succeeded);
   }
   std::ostringstream row;
-  row << job.id << ',' << job.descriptor_path.generic_string() << ',' << job.descriptor_source << ',' << job.years
-      << ',' << job.years_source << ',' << job.end_node_strands << ',' << job.strands_source << ',' << job.job_seed
-      << ',' << job.growth_seed << ',' << job.subdivision_seed << ',' << job.strand_count << ',' << job.input_hash
-      << ',' << (job.succeeded ? "1" : "0") << ',' << job.mesh_buffer_bin.generic_string() << ','
+  row << job.id << ',' << job.descriptor_path.generic_string() << ',' << job.descriptor_source << ','
+      << FormatYears(job.years) << ',' << job.years_source << ',' << job.end_node_strands << ',' << job.strands_source
+      << ',' << job.job_seed << ',' << job.growth_seed << ',' << job.subdivision_seed << ',' << job.strand_count << ','
+      << job.input_hash << ',' << (job.succeeded ? "1" : "0") << ',' << job.mesh_buffer_bin.generic_string() << ','
       << CsvQuote(job.error);
   catalog.AppendRow(row.str());
 }
