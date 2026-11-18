@@ -406,6 +406,8 @@ class EVOENGINE_API GeometryStorage final {
       const std::shared_ptr<RangeDescriptor>& range_descriptor);
   [[nodiscard]] static const std::shared_ptr<DescriptorSet>& PeekDescriptorSet(
       const std::shared_ptr<RangeDescriptor>& range_descriptor);
+  /// Particle count held by the GPU buffer behind PeekDescriptorSet (0 until the first upload wrote the descriptor).
+  [[nodiscard]] static size_t PeekUploadedParticleCount(const std::shared_ptr<RangeDescriptor>& range_descriptor);
 
   [[nodiscard]] static const Meshlet& PeekMeshlet(uint32_t meshlet_index);
   [[nodiscard]] static const SkinnedMeshlet& PeekSkinnedMeshlet(uint32_t skinned_meshlet_index);

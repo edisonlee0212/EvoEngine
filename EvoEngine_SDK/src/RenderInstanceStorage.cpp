@@ -1189,10 +1189,14 @@ void RenderInstanceStorage::InstancedRenderInstance::Apply(InstanceInfoBlock& in
 uint32_t RenderInstanceStorage::InstancedRenderInstance::Render(
     const VkCommandBuffer vk_command_buffer, const RenderInstancePushConstant& render_instance_push_constant,
     const std::shared_ptr<GraphicsPipeline>& graphics_pipeline) const {
+  const size_t instance_count = particle_infos->GetUploadedParticleCount();
+  if (instance_count == 0) {
+    return 0;
+  }
   graphics_pipeline->BindDescriptorSet(vk_command_buffer, 1, particle_infos->GetDescriptorSet()->GetVkDescriptorSet());
   graphics_pipeline->PushConstant(vk_command_buffer, 0, render_instance_push_constant);
-  mesh->DrawIndexed(vk_command_buffer, graphics_pipeline->states, particle_infos->PeekParticleInfoList().size());
-  return mesh->triangle_range_->prev_frame_index_count * particle_infos->PeekParticleInfoList().size();
+  mesh->DrawIndexed(vk_command_buffer, graphics_pipeline->states, instance_count);
+  return mesh->triangle_range_->prev_frame_index_count * instance_count;
 }
 
 bool RenderInstanceStorage::StrandsRenderInstance::operator!=(const StrandsRenderInstance& other) const {

@@ -525,3 +525,7 @@ const std::vector<ParticleInfo>& ParticleInfoList::PeekParticleInfoList() const 
 const std::shared_ptr<DescriptorSet>& ParticleInfoList::GetDescriptorSet() const {
   return GeometryStorage::PeekDescriptorSet(range_descriptor_);
 }
+
+size_t ParticleInfoList::GetUploadedParticleCount() const {
+  return GeometryStorage::PeekUploadedParticleCount(range_descriptor_);
+}

@@ -783,6 +783,12 @@ class EVOENGINE_API Platform final {
   static void DrainGpuResourceWork();
   static void WaitForFrameSubmission(uint32_t frame_index, const std::string& wait_name);
   static void WaitForFrameSubmissions(const std::string& wait_name);
+  /**
+   * @brief Destroys a buffer once no submitted or recording frame can still use it (thread-safe). Frames in flight
+   * may reference a buffer that is resized or released now; destroying it immediately makes the GPU access freed
+   * memory. Destroys immediately when the frame loop has not started or is shut down.
+   */
+  static void RetireBuffer(VkBuffer vk_buffer, VmaAllocation vma_allocation);
 
   /// List of primitive counts for debugging purposes.
   std::vector<size_t> prim_count{};

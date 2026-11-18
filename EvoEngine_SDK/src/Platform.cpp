@@ -1,5 +1,6 @@
 #include "Platform.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <tuple>
@@ -33,6 +34,37 @@ GpuCrashTracker::MarkerMap aftermath_marker_map;
 std::unique_ptr<GpuCrashTracker> aftermath_gpu_crash_tracker;
 }  // namespace
 #endif
+
+namespace {
+// Buffers released while recorded frames may still use them (see Platform::RetireBuffer). File-local so the Platform
+// layout is unchanged. Frame numbers mirror Platform::frame_count; the recording frame is atomic because buffers are
+// retired from the GPU worker thread.
+struct RetiredBuffer {
+  VkBuffer vk_buffer;
+  VmaAllocation vma_allocation;
+  uint64_t frame;
+};
+std::mutex retired_buffers_mutex;
+std::vector<RetiredBuffer> retired_buffers;
+bool defer_buffer_destruction = false;  // guarded by retired_buffers_mutex
+std::atomic<uint64_t> recording_frame{0};
+std::vector<uint64_t> slot_submitted_frame;  // main thread: frame number submitted in each frame slot
+
+void DestroyRetiredBuffers(const uint64_t completed_frame) {
+  std::vector<RetiredBuffer> ready;
+  {
+    std::lock_guard lock(retired_buffers_mutex);
+    const auto pending = std::partition(retired_buffers.begin(), retired_buffers.end(), [&](const RetiredBuffer& b) {
+      return b.frame > completed_frame;
+    });
+    ready.assign(pending, retired_buffers.end());
+    retired_buffers.erase(pending, retired_buffers.end());
+  }
+  for (const auto& b : ready) {
+    vmaDestroyBuffer(evo_engine::Platform::GetVmaAllocator(), b.vk_buffer, b.vma_allocation);
+  }
+}
+}  // namespace
 #ifdef EVOENGINE_WINDOWS
 #  define GLFW_EXPOSE_NATIVE_WIN32
 #  include <windows.h>
@@ -508,6 +540,10 @@ void Platform::Initialize(const ApplicationInitializationSettings& application_i
   aftermath_gpu_crash_tracker->Initialize();
 #endif
   graphics.CreateLogicalDevice();
+  {
+    std::lock_guard lock(retired_buffers_mutex);
+    defer_buffer_destruction = true;
+  }
   graphics.pipeline_cache_ = std::make_unique<VulkanPipelineCache>();
   graphics.pipeline_cache_->Initialize(graphics.vk_device_, graphics.selected_physical_device->properties,
                                        graphics.capabilities_.support_pipeline_creation_feedback,
@@ -3126,6 +3162,33 @@ void Platform::WaitForFrameSlotSubmission(const uint32_t frame_index, const std:
   ResolveFrameSubmissionStates(frame_submission_states_[frame_index], FrameSubmissionState::Status::Submitted);
   ResolveGpuTimestampFrame(frame_index);
   frame_slot_submitted_[frame_index] = false;
+
+  // A fence only covers its own submission: free buffers retired before the oldest frame still pending, or up to the
+  // newest submitted frame when none is pending (the frame being recorded is never submitted yet, so never freed).
+  uint64_t completed_frame = 0;
+  bool any_pending = false;
+  for (uint32_t slot = 0; slot < frame_slot_submitted_.size() && slot < slot_submitted_frame.size(); ++slot) {
+    if (frame_slot_submitted_[slot]) {
+      completed_frame =
+          any_pending ? std::min(completed_frame, slot_submitted_frame[slot] - 1) : slot_submitted_frame[slot] - 1;
+      any_pending = true;
+    }
+  }
+  if (!any_pending && !slot_submitted_frame.empty()) {
+    completed_frame = *std::max_element(slot_submitted_frame.begin(), slot_submitted_frame.end());
+  }
+  DestroyRetiredBuffers(completed_frame);
+}
+
+void Platform::RetireBuffer(const VkBuffer vk_buffer, const VmaAllocation vma_allocation) {
+  {
+    std::lock_guard lock(retired_buffers_mutex);
+    if (defer_buffer_destruction) {
+      retired_buffers.push_back({vk_buffer, vma_allocation, recording_frame.load()});
+      return;
+    }
+  }
+  vmaDestroyBuffer(GetVmaAllocator(), vk_buffer, vma_allocation);
 }
 
 void Platform::RecreateSwapChain() {
@@ -3176,6 +3239,14 @@ void Platform::OnDestroy() {
     graphics.gpu_service_->Shutdown();
   }
   WaitForDeviceIdle();
+  // The device is idle: free everything retired so far; buffers released during teardown are destroyed directly.
+  {
+    std::lock_guard lock(retired_buffers_mutex);
+    defer_buffer_destruction = false;
+  }
+  DestroyRetiredBuffers(UINT64_MAX);
+  slot_submitted_frame.clear();
+  recording_frame.store(0);
 
   graphics.ResetCommandBuffers();
   graphics.DestroyGpuTimestampResources();
@@ -3350,6 +3421,7 @@ void Platform::PreUpdate() {
   }
   graphics.ResetCommandBuffers();
   graphics.frame_count++;
+  recording_frame.store(graphics.frame_count);
   graphics.PrepareGpuTimestampFrame(graphics.current_frame_index_);
   if (window_layer && !window_layer->GetAutoRenderMainCamera()) {
     return;
@@ -3394,6 +3466,10 @@ void Platform::LateUpdate() {
   graphics.main_queue_->Submit(graphics.command_buffer_pool_[submitted_frame_index], 0,
                                graphics.used_command_buffer_size_, wait_semaphores, signal_semaphores,
                                graphics.in_flight_fences_[submitted_frame_index]);
+  if (slot_submitted_frame.size() <= submitted_frame_index) {
+    slot_submitted_frame.resize(submitted_frame_index + 1, 0);
+  }
+  slot_submitted_frame[submitted_frame_index] = recording_frame.load();
   graphics.frame_slot_submitted_[submitted_frame_index] = true;
   if (graphics.gpu_timestamp_capture_enabled_) {
     graphics.AccumulateCpuTiming(

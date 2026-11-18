@@ -128,6 +128,13 @@ class EVOENGINE_API ParticleInfoList final : public IAsset {
    * @return A shared pointer to the descriptor set.
    */
   [[nodiscard]] const std::shared_ptr<DescriptorSet>& GetDescriptorSet() const;
+
+  /**
+   * @brief Number of particles in the GPU buffer bound by GetDescriptorSet(). Draw this many instances, not
+   * PeekParticleInfoList().size(): the CPU list may already be larger (or the descriptor unwritten) until the next
+   * GeometryStorage upload.
+   */
+  [[nodiscard]] size_t GetUploadedParticleCount() const;
 };
 
 /**

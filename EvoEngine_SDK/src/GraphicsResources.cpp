@@ -1258,7 +1258,8 @@ void Buffer::ResizeOnGpuThread(const std::shared_ptr<GpuState>& state, const VkD
     return;
   if ((state->vk_buffer != VK_NULL_HANDLE || state->vma_allocation != VK_NULL_HANDLE) &&
       Platform::GetVkInstance() != VK_NULL_HANDLE) {
-    vmaDestroyBuffer(Platform::GetVmaAllocator(), state->vk_buffer, state->vma_allocation);
+    // Frames in flight may still use the old buffer.
+    Platform::RetireBuffer(state->vk_buffer, state->vma_allocation);
     state->vk_buffer = VK_NULL_HANDLE;
     state->vma_allocation = VK_NULL_HANDLE;
     state->vma_allocation_info = {};
@@ -1300,7 +1301,8 @@ void Buffer::DestroyOnGpuThread(const std::shared_ptr<GpuState>& state) {
     return;
   if ((state->vk_buffer != VK_NULL_HANDLE || state->vma_allocation != VK_NULL_HANDLE) &&
       Platform::GetVkInstance() != VK_NULL_HANDLE) {
-    vmaDestroyBuffer(Platform::GetVmaAllocator(), state->vk_buffer, state->vma_allocation);
+    // Frames in flight may still use the buffer.
+    Platform::RetireBuffer(state->vk_buffer, state->vma_allocation);
     state->vk_buffer = VK_NULL_HANDLE;
     state->vma_allocation = VK_NULL_HANDLE;
     state->vma_allocation_info = {};

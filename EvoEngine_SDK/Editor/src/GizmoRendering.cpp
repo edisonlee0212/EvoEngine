@@ -244,9 +244,12 @@ void EditorLayer::OnPostRender() {
         EVOENGINE_ERROR("Target camera not registered in editor!")
         return;
       }
-      if (i.editor_camera_component && i.editor_camera_component->IsEnabled()) {
-        Platform::RecordCommandsMainQueue([this, i, current_frame_index,
-                                           current_render_instances](VkCommandBuffer vk_command_buffer) {
+      // Draw only what the GPU buffer holds: the CPU list can be larger (or the descriptor unwritten) until the next
+      // GeometryStorage upload, and indexing past the buffer loses the device.
+      const size_t instance_count = i.particle_info_list->GetUploadedParticleCount();
+      if (i.editor_camera_component && i.editor_camera_component->IsEnabled() && instance_count != 0) {
+        Platform::RecordCommandsMainQueue([this, i, current_frame_index, current_render_instances,
+                                           instance_count](VkCommandBuffer vk_command_buffer) {
           i.editor_camera_component->GetRenderTexture()->ApplyGraphicsPipelineStates(gizmos_instanced_colored->states);
           i.gizmo_settings.ApplySettings(gizmos_instanced_colored->states);
 
@@ -268,8 +271,7 @@ void EditorLayer::OnPostRender() {
                 push_constant.strand_color_mode = 0;
                 gizmos_instanced_colored->PushConstant(vk_command_buffer, 0, push_constant);
                 GeometryStorage::BindVertices(vk_command_buffer);
-                i.mesh->DrawIndexed(vk_command_buffer, gizmos_instanced_colored->states,
-                                    i.particle_info_list->PeekParticleInfoList().size());
+                i.mesh->DrawIndexed(vk_command_buffer, gizmos_instanced_colored->states, instance_count);
               });
         });
       }
