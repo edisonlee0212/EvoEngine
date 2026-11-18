@@ -61,19 +61,8 @@ bool DynamicTreeStrandsInspector::Inspect(InspectorContext& context, DynamicTree
     ImGui::TextDisabled("Coupled XPBD and Hybrid preset changes apply after re-subdivision.");
     ImGui::TreePop();
   }
-  ImGui::RadioButton("Kinetic Voronoi Meshing", reinterpret_cast<int*>(&target.initialize_parameters.meshing_type),
-                     static_cast<int>(MeshingType::KineticVoronoi));
-  ImGui::SameLine();
-  ImGui::RadioButton("Alpha Shape Meshing", reinterpret_cast<int*>(&target.initialize_parameters.meshing_type),
-                     static_cast<int>(MeshingType::AlphaShape));
-  ImGui::SameLine();
-  ImGui::RadioButton("Both", reinterpret_cast<int*>(&target.initialize_parameters.meshing_type),
-                     static_cast<int>(MeshingType::Both));
-  const bool show_kinetic_settings = target.initialize_parameters.meshing_type == MeshingType::KineticVoronoi ||
-                                     target.initialize_parameters.meshing_type == MeshingType::Both;
-  const bool show_alpha_settings = target.initialize_parameters.meshing_type == MeshingType::AlphaShape ||
-                                   target.initialize_parameters.meshing_type == MeshingType::Both;
-  if (show_kinetic_settings) {
+  InspectRepresentation(target.initialize_parameters);
+  if (target.initialize_parameters.meshing.kinetic_voronoi) {
     if (ImGui::TreeNodeEx("Kinetic Voronoi settings", ImGuiTreeNodeFlags_DefaultOpen)) {
       if (auto* kinetic_voronoi = target.dynamic_strands->GetKineticVoronoiMeshing()) {
         kinetic_voronoi->OnInspect(editor_layer);
@@ -84,7 +73,7 @@ bool DynamicTreeStrandsInspector::Inspect(InspectorContext& context, DynamicTree
       ImGui::TreePop();
     }
   }
-  if (show_alpha_settings) {
+  if (target.initialize_parameters.meshing.alpha_shape) {
     if (ImGui::TreeNodeEx("Alpha Shape settings", ImGuiTreeNodeFlags_DefaultOpen)) {
       if (auto* alpha_shape = target.dynamic_strands->GetAlphaShapeMeshing()) {
         alpha_shape->OnInspect(editor_layer);

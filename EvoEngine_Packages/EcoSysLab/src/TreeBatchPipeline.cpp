@@ -282,7 +282,7 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(StrandModel& strand_model,
                                                  const std::filesystem::path& stats_csv_path, const int mesh_workers,
                                                  std::shared_ptr<DynamicStrands>& out_dynamic_strands,
                                                  std::string& out_input_hash, std::string* error_message) {
-  initialize_parameters.meshing_type = MeshingType::KineticVoronoi;
+  initialize_parameters.meshing = {true, false};
   out_dynamic_strands.reset();
   out_input_hash.clear();
 
@@ -377,7 +377,7 @@ bool eco_sys_lab_package::RunBatchKineticMeshing(StrandModel& strand_model,
 
     DsMaterials materials;
     auto dynamic_strands = std::make_shared<DynamicStrands>(materials);
-    dynamic_strands->InitMeshingAlgorithm(MeshingType::KineticVoronoi);
+    dynamic_strands->InitMeshingAlgorithm({true, false});
 
     auto strand_model_strand_group = strand_model.strand_model_skeleton.data.strand_group;
     std::mt19937 random_engine(static_cast<uint32_t>(subdivision_seed));

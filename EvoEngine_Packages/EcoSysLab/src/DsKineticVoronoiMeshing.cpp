@@ -6370,10 +6370,6 @@ void DsKineticVoronoiMeshing::ReadbackVolumeMeasureToCsv() const {
 void eco_sys_lab_package::DsKineticVoronoiMeshing::InspectSharedMeshingSettings(
     const std::shared_ptr<EditorLayer>& editor_layer) {
   (void)editor_layer;
-  ImGui::Checkbox("Dry run (strand tree only)", &meshing_settings.dry_run_strand_tree_only);
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Prepare the strand tree during initialization but skip the meshing algorithm.");
-  }
   ImGui::Checkbox("Override buffer", &meshing_settings.override_meshing_buffer);
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(

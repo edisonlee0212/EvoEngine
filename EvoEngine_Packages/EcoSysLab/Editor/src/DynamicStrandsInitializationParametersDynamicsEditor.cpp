@@ -8,6 +8,20 @@
 #include "SDKInspectionAdapters.hpp"
 using namespace evo_engine;
 using namespace eco_sys_lab_package;
+bool eco_sys_lab_package::InspectRepresentation(DynamicStrandsInitializeParameters& target) {
+  if (!ImGui::TreeNodeEx("Representation", ImGuiTreeNodeFlags_DefaultOpen)) {
+    return false;
+  }
+  bool changed = ImGui::Checkbox("Kinetic Voronoi Meshing", &target.meshing.kinetic_voronoi);
+  changed = ImGui::Checkbox("Alpha Shape Meshing", &target.meshing.alpha_shape) || changed;
+  changed = ImGui::Checkbox("Strand Renderer", &target.strand_renderer) || changed;
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Show the source tree's strand model when the strands are initialized from a tree.");
+  }
+  ImGui::TreePop();
+  return changed;
+}
+
 bool DynamicStrandsInitializationInspector::Inspect(InspectorContext& context,
                                                     DynamicStrandsInitializeParameters& target) {
   const auto& editor_layer = context.editor_layer;

@@ -46,7 +46,7 @@ class DsVelocityUpdate;
  */
 class DynamicStrands {
  public:
-  void Init(MeshingType meshing_type);
+  void Init(const MeshingSelection& meshing);
 
   /**
    * \brief Default constructor for DynamicStrands.
@@ -104,10 +104,10 @@ class DynamicStrands {
                       DtsStrandGroup& uniformly_subdivided_strand_group,
                       const std::vector<std::vector<double>>* prescribed_subdivisions_by_strand = nullptr);
 
-  void InitMeshingAlgorithm(MeshingType meshing_type);
+  void InitMeshingAlgorithm(const MeshingSelection& meshing);
 
-  /// Create / drop Kinetic and Alpha meshing objects to match @p meshing_type without rebuilding physics buffers.
-  void EnsureMeshingAlgorithms(MeshingType meshing_type);
+  /// Create / drop Kinetic and Alpha meshing objects to match @p meshing without rebuilding physics buffers.
+  void EnsureMeshingAlgorithms(const MeshingSelection& meshing);
 
   /// When both backends exist, only one primary mesh draws. Independent of inspector visibility and of
   /// Kinetic success/failure. Leaving dual mode re-enables the remaining backend once.

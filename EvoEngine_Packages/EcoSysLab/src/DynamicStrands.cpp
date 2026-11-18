@@ -259,17 +259,12 @@ void DynamicStrands::ApplyDualMeshVisualization(const bool has_kinetic, const bo
   was_dual = dual;
 }
 
-void DynamicStrands::InitMeshingAlgorithm(MeshingType meshing_type) {
+void DynamicStrands::InitMeshingAlgorithm(const MeshingSelection& meshing) {
   kinetic_voronoi_meshing.reset();
   alpha_shape_meshing.reset();
 
-  const bool want_kinetic = meshing_type == MeshingType::KineticVoronoi || meshing_type == MeshingType::Both;
-  const bool want_alpha = meshing_type == MeshingType::AlphaShape || meshing_type == MeshingType::Both;
-  if (!want_kinetic && !want_alpha) {
-    EVOENGINE_ERROR("Unsupported meshing type.");
-    return;
-  }
-
+  const bool want_kinetic = meshing.kinetic_voronoi;
+  const bool want_alpha = meshing.alpha_shape;
   if (want_kinetic) {
     kinetic_voronoi_meshing = std::make_shared<DsKineticVoronoiMeshing>();
     kinetic_voronoi_meshing->dynamic_strands = this;
@@ -281,14 +276,9 @@ void DynamicStrands::InitMeshingAlgorithm(MeshingType meshing_type) {
   ApplyDualMeshVisualization(want_kinetic, want_alpha, true);
 }
 
-void DynamicStrands::EnsureMeshingAlgorithms(MeshingType meshing_type) {
-  const bool want_kinetic = meshing_type == MeshingType::KineticVoronoi || meshing_type == MeshingType::Both;
-  const bool want_alpha = meshing_type == MeshingType::AlphaShape || meshing_type == MeshingType::Both;
-  if (!want_kinetic && !want_alpha) {
-    EVOENGINE_ERROR("Unsupported meshing type.");
-    return;
-  }
-
+void DynamicStrands::EnsureMeshingAlgorithms(const MeshingSelection& meshing) {
+  const bool want_kinetic = meshing.kinetic_voronoi;
+  const bool want_alpha = meshing.alpha_shape;
   const bool had_kinetic = kinetic_voronoi_meshing != nullptr;
   const bool had_alpha = alpha_shape_meshing != nullptr;
   bool created_any = false;
@@ -339,7 +329,7 @@ void DynamicStrands::EnsureMeshingAlgorithms(MeshingType meshing_type) {
   });
 }
 
-void DynamicStrands::Init(MeshingType meshing_type) {
+void DynamicStrands::Init(const MeshingSelection& meshing) {
 #ifdef USE_RENDERDOC
   if (rdoc_api == nullptr) {
     if (HMODULE mod = GetModuleHandleA("renderdoc.dll")) {
@@ -350,7 +340,7 @@ void DynamicStrands::Init(MeshingType meshing_type) {
   }
 #endif
 
-  InitMeshingAlgorithm(meshing_type);
+  InitMeshingAlgorithm(meshing);
 
   // Bindings 0–7: physics. 8–9: Kinetic meshlets. 10–11: Alpha particles/tets.
   // 12–13: Alpha volume measure. 14–15: Kinetic volume measure.

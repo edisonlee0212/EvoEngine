@@ -17,6 +17,13 @@ import sys
 from pathlib import Path
 
 REQUIRED_PACKAGE = "EcoSysLab"
+# Extra Khronos validation layer settings per --vk-validation mode (env names from the Vulkan SDK's
+# Config/vk_layer_settings.sh). gpuav instruments shaders for out-of-bounds access (slow; best for device-lost).
+VALIDATION_MODES = {
+    "core": {},
+    "gpuav": {"VK_KHRONOS_VALIDATION_GPUAV_ENABLE": "true"},
+    "sync": {"VK_KHRONOS_VALIDATION_VALIDATE_SYNC": "true"},
+}
 
 
 def repo_root() -> Path:
@@ -143,6 +150,25 @@ def parse_args() -> argparse.Namespace:
         help="Build configuration used with --rebuild. Defaults to RelWithDebInfo.",
     )
     parser.add_argument(
+        "--vk-validation",
+        nargs="?",
+        const="core",
+        default=None,
+        choices=sorted(VALIDATION_MODES),
+        metavar="MODE",
+        help=(
+            "Enable the Khronos Vulkan validation layer for this launch (requires the Vulkan SDK). "
+            "Optional MODE: core (default), gpuav (GPU-assisted shader/buffer checks, slow), "
+            "sync (synchronization validation)."
+        ),
+    )
+    parser.add_argument(
+        "--vk-validation-log",
+        type=Path,
+        default=None,
+        help="Validation log file. Defaults to vk_validation.log next to the editor executable.",
+    )
+    parser.add_argument(
         "editor_args",
         nargs=argparse.REMAINDER,
         help="Extra arguments forwarded to EvoEngineEditor after --. Example: -- --console",
@@ -171,6 +197,19 @@ def rebuild_apps(root: Path, preset: str, config: str, *, clean: bool) -> None:
         raise SystemExit(completed.returncode)
 
 
+def validation_env(mode: str, log_file: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env.update(
+        {
+            "VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation",
+            "VK_KHRONOS_VALIDATION_REPORT_FLAGS": "error,warn",
+            "VK_KHRONOS_VALIDATION_LOG_FILENAME": str(log_file),
+        }
+    )
+    env.update(VALIDATION_MODES[mode])
+    return env
+
+
 def main() -> int:
     args = parse_args()
     root = repo_root()
@@ -196,8 +235,14 @@ def main() -> int:
         forwarded = forwarded[1:]
     command.extend(forwarded)
 
+    env = None
+    if args.vk_validation is not None:
+        log_file = (args.vk_validation_log or editor.parent / "vk_validation.log").resolve()
+        env = validation_env(args.vk_validation, log_file)
+        print(f"Vulkan validation ({args.vk_validation}) enabled; log: {log_file}", flush=True)
+
     print(subprocess.list2cmdline(command) if os.name == "nt" else " ".join(command), flush=True)
-    return subprocess.call(command, cwd=str(editor.parent))
+    return subprocess.call(command, cwd=str(editor.parent), env=env)
 
 
 if __name__ == "__main__":

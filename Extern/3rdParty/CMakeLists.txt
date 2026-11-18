@@ -125,3 +125,9 @@ set(3RDPARTY_RUNTIME_LIBRARIES
 set(3RDPARTY_PDBS 
     ${3RDPARTY_PDBS}
     PARENT_SCOPE)
+
+# Forward only Aftermath's define (GPU crash dumps on device loss); stb's *_STATIC defines were never applied and
+# would change how stb links.
+if (ENABLE_NVIDIA_NSIGHT_AFTERMATH IN_LIST 3RDPARTY_DEFS)
+    set(3RDPARTY_DEFS ENABLE_NVIDIA_NSIGHT_AFTERMATH PARENT_SCOPE)
+endif()

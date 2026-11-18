@@ -18,16 +18,6 @@
 
 #define ENABLE_NV_RAY_TRACING_VALIDATION false
 
-#ifndef USE_RENDERDOC
-#  undef ENABLE_NVIDIA_NSIGHT_AFTERMATH
-#endif  // !USE_RENDERDOC
-
-#ifdef ENABLE_NVIDIA_NSIGHT_AFTERMATH
-#  include "NsightAftermathGpuCrashTracker.h"
-#  include "NsightAftermathHelpers.h"
-#  include "NsightAftermathShaderDatabase.h"
-#endif
-
 namespace evo_engine {
 
 struct FrameSubmissionState {
@@ -456,11 +446,6 @@ class EVOENGINE_API Platform final {
 
   /// The selected physical device used for rendering.
   std::shared_ptr<PhysicalDevice> selected_physical_device{};
-
-#ifdef ENABLE_NVIDIA_NSIGHT_AFTERMATH
-  GpuCrashTracker::MarkerMap markerMap;          ///< Marker map for GPU crash tracking.
-  GpuCrashTracker gpu_crash_tracker{markerMap};  ///< GPU crash tracker.
-#endif
 
   /// Vulkan surface object.
   VkSurfaceKHR vk_surface_ = VK_NULL_HANDLE;

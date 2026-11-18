@@ -18,6 +18,21 @@
 #include "Utilities.hpp"
 #include "WindowLayer.hpp"
 #include "vk_mem_alloc.h"
+
+#ifndef USE_RENDERDOC
+#  undef ENABLE_NVIDIA_NSIGHT_AFTERMATH
+#endif  // !USE_RENDERDOC
+
+#ifdef ENABLE_NVIDIA_NSIGHT_AFTERMATH
+#  include "NsightAftermathGpuCrashTracker.h"
+#  include "NsightAftermathHelpers.h"
+namespace {
+// File-local (not a Platform member) so Platform's layout does not depend on ENABLE_NVIDIA_NSIGHT_AFTERMATH, which
+// only the SDK target defines. Created lazily: its shader database reads files on construction.
+GpuCrashTracker::MarkerMap aftermath_marker_map;
+std::unique_ptr<GpuCrashTracker> aftermath_gpu_crash_tracker;
+}  // namespace
+#endif
 #ifdef EVOENGINE_WINDOWS
 #  define GLFW_EXPOSE_NATIVE_WIN32
 #  include <windows.h>
@@ -489,7 +504,8 @@ void Platform::Initialize(const ApplicationInitializationSettings& application_i
   graphics.CreateDebugMessenger();
   graphics.SelectPhysicalDevice();
 #ifdef ENABLE_NVIDIA_NSIGHT_AFTERMATH
-  graphics.gpu_crash_tracker.Initialize();
+  aftermath_gpu_crash_tracker = std::make_unique<GpuCrashTracker>(aftermath_marker_map);
+  aftermath_gpu_crash_tracker->Initialize();
 #endif
   graphics.CreateLogicalDevice();
   graphics.pipeline_cache_ = std::make_unique<VulkanPipelineCache>();

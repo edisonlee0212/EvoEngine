@@ -360,7 +360,7 @@ void DynamicStrandsDemo::StartPrecomputedExperiment(const PrecomputedExperimentA
 
   // Kinetic Voronoi from MeshBuffers cache; Alpha Shape / tets generated fresh.
   const auto dts = GetScene()->GetOrSetPrivateComponent<DynamicTreeStrands>(GetOwner()).lock();
-  dts->initialize_parameters.meshing_type = MeshingType::Both;
+  dts->initialize_parameters.meshing = {true, true};
 }
 
 void DynamicStrandsDemo::DrawPrecomputedExperimentsUi() {
@@ -484,7 +484,7 @@ void DynamicStrandsDemo::TryFinishTreeGrowthAndStartMeshing() {
   const bool override_buffer = DsKineticVoronoiMeshing::meshing_settings.override_meshing_buffer;
   if (!pending_precomputed_cli_id_.empty() && !override_buffer) {
     // Kinetic Voronoi from cached MeshBuffers; Alpha Shape tetrahedral mesh generated fresh.
-    dts->initialize_parameters.meshing_type = MeshingType::Both;
+    dts->initialize_parameters.meshing = {true, true};
     try {
       const kinDS::StrandTree strand_tree = kinDS::StrandTree::loadFromFile(pending_precomputed_strand_tree_);
       dts->prescribed_subdivisions_by_strand = strand_tree.getSubdivisionsByStrand();
@@ -1004,16 +1004,19 @@ void DynamicStrandsDemo::ResetEnvironment() {
   // VK_ERROR_DEVICE_LOST on the next experiment's Buffer::UploadDataAsync.
   Platform::DrainGpuResourceWork();
 
-  // Preserve meshing mode across DTS recreate (e.g. Both) so PhysicsDemo experiments do not reset it.
-  MeshingType preserved_meshing_type = MeshingType::Both;
+  // Preserve the representation selection across DTS recreate so PhysicsDemo experiments do not reset it.
+  MeshingSelection preserved_meshing{};
+  bool preserved_strand_renderer = false;
   if (scene->HasPrivateComponent<DynamicTreeStrands>(owner)) {
     if (const auto existing_dts = scene->GetOrSetPrivateComponent<DynamicTreeStrands>(owner).lock()) {
-      preserved_meshing_type = existing_dts->initialize_parameters.meshing_type;
+      preserved_meshing = existing_dts->initialize_parameters.meshing;
+      preserved_strand_renderer = existing_dts->initialize_parameters.strand_renderer;
     }
     scene->RemovePrivateComponent<DynamicTreeStrands>(owner);
   }
   const auto dts = scene->GetOrSetPrivateComponent<DynamicTreeStrands>(owner).lock();
-  dts->initialize_parameters.meshing_type = preserved_meshing_type;
+  dts->initialize_parameters.meshing = preserved_meshing;
+  dts->initialize_parameters.strand_renderer = preserved_strand_renderer;
   ResetPhysicsDemoHeight(scene, owner, dts);
 
   target_simulation_time = 100.f;
@@ -1227,7 +1230,7 @@ bool DynamicStrandsDemo::DrawVolumetricMeshingUi() {
       physics_parameters.enable_segment_collision = false;
       dts->initialize_parameters.min_segment_length = 0.02f;
       dts->initialize_parameters.max_segment_length = 0.04f;
-      dts->initialize_parameters.meshing_type = MeshingType::Both;
+      dts->initialize_parameters.meshing = {true, true};
       SetupVolumetricLogExperimentHeight(scene, owner, dts);
 
       log_experiment_setup_settings.meshing_buffer_description =
@@ -1268,7 +1271,7 @@ bool DynamicStrandsDemo::DrawVolumetricMeshingUi() {
       physics_parameters.enable_segment_collision = false;
       dts->initialize_parameters.min_segment_length = 0.02f;
       dts->initialize_parameters.max_segment_length = 0.04f;
-      dts->initialize_parameters.meshing_type = MeshingType::Both;
+      dts->initialize_parameters.meshing = {true, true};
       // Half Kinetic Voronoi cutoff (default 10 → 5); Alpha Shape alpha 1.3e-4 (default 5e-5).
       DsKineticVoronoiMeshing::meshing_settings.alpha_cutoff = 5.0;
       DsKineticVoronoiMeshing::meshing_settings.branch_alpha_cutoff = 5.0;
@@ -1937,7 +1940,7 @@ void DynamicStrandsDemo::FinishPrecomputeGrowthAndSpawnWorker() {
     initialize_parameters.min_segment_length = experiment->min_segment_length;
     initialize_parameters.max_segment_length = experiment->max_segment_length;
     initialize_parameters.root_transform = scene->GetDataComponent<GlobalTransform>(tree_entity);
-    initialize_parameters.meshing_type = MeshingType::KineticVoronoi;
+    initialize_parameters.meshing = {true, false};
     ApplySegmentSubdivisionOverride(initialize_parameters);
 
     // Precompute must always use a fixed subdivision seed so MeshBuffers hashes are reproducible.

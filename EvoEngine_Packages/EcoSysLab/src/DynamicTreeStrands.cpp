@@ -51,7 +51,7 @@ void DynamicTreeStrands::UpdateDynamicStrands(DtsStrandGroup& randomly_subdivide
   // initialize_parameters.min_segment_length = 0.005f;
   // initialize_parameters.max_segment_length = 0.01f;
 
-  dynamic_strands->EnsureMeshingAlgorithms(initialize_parameters.meshing_type);
+  dynamic_strands->EnsureMeshingAlgorithms(initialize_parameters.meshing);
   const std::vector<std::vector<double>>* prescribed =
       prescribed_subdivisions_by_strand.empty() ? nullptr : &prescribed_subdivisions_by_strand;
   dynamic_strands->InitializeData(random_engine, initialize_parameters, strand_model.strand_model_skeleton,
@@ -131,7 +131,7 @@ void eco_sys_lab_package::DeserializeDynamicTreeStrands(const YAML::Node& in, Dy
 
 void DynamicTreeStrands::OnCreate() {
   dynamic_strands = std::make_shared<DynamicStrands>(materials);
-  dynamic_strands->Init(initialize_parameters.meshing_type);
+  dynamic_strands->Init(initialize_parameters.meshing);
   leaf_drop = std::make_shared<DsLeafDrop>();
   snow = std::make_shared<DsSnow>();
   wind = std::make_shared<DsWind>();
@@ -1171,6 +1171,9 @@ void DynamicTreeStrands::InitializeFromTree(const std::shared_ptr<Tree>& tree,
   UpdateDynamicStrands(randomly_subdivided_strand_group, uniformly_subdivided_strand_group);
   dynamic_strands->Upload();
   dynamic_strands->InitializeMesh(initialize_parameters);
+  if (initialize_parameters.strand_renderer) {
+    tree->InitializeStrandRenderer();
+  }
 }
 
 void DynamicTreeStrands::PhysicsStep(const DynamicStrands::PhysicsParameters& physics_parameters, int fungus_steps,

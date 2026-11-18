@@ -38,6 +38,7 @@ bool DynamicStrandsDemoInspector::Inspect(InspectorContext& context, DynamicStra
   const auto owner = target.GetOwner();
   const auto scene = target.GetScene();
   const auto dts = scene->GetOrSetPrivateComponent<DynamicTreeStrands>(owner).lock();
+  InspectRepresentation(dts->initialize_parameters);
   if (ImGui::TreeNode("Initialize Parameters")) {
     InspectorRegistry::GetInstance().InspectValue(inspector_context, dts->initialize_parameters);
     ImGui::TreePop();

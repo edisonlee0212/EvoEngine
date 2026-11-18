@@ -16,6 +16,8 @@ bool InspectSettings(DynamicTreeStrands::BoardExperimentSetupSettings& target,
                      const std::shared_ptr<EditorLayer>& editor_layer);
 bool InspectSettings(DynamicTreeStrands::LogExperimentSetupSettings& target,
                      const std::shared_ptr<EditorLayer>& editor_layer);
+/// "Representation" checkboxes: Kinetic Voronoi meshing, Alpha Shape meshing and the strand renderer (any combination).
+bool InspectRepresentation(DynamicStrandsInitializeParameters& target);
 struct DynamicStrandsInitializationInspector {
   bool show_damage_graph = false;
   bool show_modulus_graph = false;

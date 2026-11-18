@@ -53,11 +53,11 @@ bool eco_sys_lab_package::ExportPrecomputeStrandTreeJob(
     DsKineticVoronoiMeshing::meshing_settings.debug_export_meshes = false;
     DsKineticVoronoiMeshing::meshing_settings.collect_meshing_statistics = false;
     DsKineticVoronoiMeshing::meshing_settings.meshing_statistics_experiment_name = experiment_tag;
-    initialize_parameters.meshing_type = MeshingType::KineticVoronoi;
+    initialize_parameters.meshing = {true, false};
 
     DsMaterials materials;
     auto dynamic_strands = std::make_shared<DynamicStrands>(materials);
-    dynamic_strands->InitMeshingAlgorithm(MeshingType::KineticVoronoi);
+    dynamic_strands->InitMeshingAlgorithm({true, false});
 
     auto strand_model_strand_group = strand_model.strand_model_skeleton.data.strand_group;
     std::mt19937 random_engine;

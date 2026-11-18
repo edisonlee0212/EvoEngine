@@ -966,7 +966,7 @@ void RunBatchJobInProcess(BatchJob& job, const CliConfig& cfg, Application& appl
     init.min_segment_length = cfg.min_segment_length;
     init.max_segment_length = cfg.max_segment_length;
     init.root_transform = application.GetActiveScene()->GetDataComponent<GlobalTransform>(tree_entity);
-    init.meshing_type = MeshingType::KineticVoronoi;
+    init.meshing = {true, false};
 
     const auto stats_csv_base = job.dir / "meshing_statistics.csv";
     inputs["meshing_statistics_base"] = stats_csv_base.generic_string();
