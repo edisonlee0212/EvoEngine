@@ -29,8 +29,8 @@ struct TreeBatchObjExportSettings {
 
 /// Kinetic meshing knobs mirrored from the editor UI / CLI.
 struct TreeBatchMeshingSettings {
-  double alpha_cutoff = 10.0;
-  double branch_alpha_cutoff = 10.0;
+  double alpha_cutoff = 5.0;
+  double branch_alpha_cutoff = 5.0;
   size_t look_ahead = 0;
   size_t start_section = 0;
   float spline_tension = 1.0f;

@@ -150,9 +150,9 @@ class DsKineticVoronoiMeshing : public DsMeshing {
     /// adjacent non-bark faces (same meshlet interior, and the neighbor meshlet at segment interfaces).
     bool bark_subdivide = false;
     /// Alpha / radius cutoff for kinDS inside-outside classification (@ref TreeMesher::Settings::alpha_cutoff).
-    double alpha_cutoff = 10.0;
+    double alpha_cutoff = 5.0;
     /// Cross-branch alpha cutoff (@ref TreeMesher::Settings::branch_alpha_cutoff). Disabled when equal to alpha_cutoff.
-    double branch_alpha_cutoff = 10.0;
+    double branch_alpha_cutoff = 5.0;
     /// Extra sections above floor(t)+1 when classifying same-branch membership for branch_alpha_cutoff (0 = default).
     size_t look_ahead = 0;
     /// Inclusive first kinetic section to initialize and process (@ref TreeMesher::Settings::start_section).

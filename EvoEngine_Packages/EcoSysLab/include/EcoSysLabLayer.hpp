@@ -23,6 +23,8 @@ class EcoSysLabLayer : public ILayer {
   void ClearStrandModelMeshes() const;
   void ClearStrandRenderers() const;
   void ExportAllTrees(const std::filesystem::path& path) const;
+  /// One YAML file with every tree's name, global transform, node graph (Nodes) and flow graph (Flows), in tree space.
+  void ExportAllTreeSkeletons(const std::filesystem::path& path) const;
   static std::weak_ptr<Climate> FindClimate();
   static std::weak_ptr<Soil> FindSoil();
   void GenerateDynamicSkeletonForAllTrees() const;

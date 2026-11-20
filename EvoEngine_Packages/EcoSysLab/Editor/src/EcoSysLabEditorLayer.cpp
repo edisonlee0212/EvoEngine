@@ -232,6 +232,14 @@ void EcoSysLabEditorLayer::DrawGui(const std::shared_ptr<EditorLayer>& editor_la
         }
         ImGui::TreePop();
       }
+      if (tree_entities && !tree_entities->empty()) {
+        EditorFileDialogs::SaveFile(
+            "Export tree skeletons as YML", "YAML", {".yml"},
+            [&](const std::filesystem::path& path) {
+              runtime->ExportAllTreeSkeletons(path);
+            },
+            false);
+      }
 
       if (ImGui::TreeNodeEx("Fungus Simulation", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (ImGui::DragFloat("Fungus growth rate",

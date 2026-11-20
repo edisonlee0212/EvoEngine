@@ -291,7 +291,7 @@ void PrintUsage() {
       << "  --descriptor-dir     TreeDescriptors/Basic  (random *.tree, skip RootSystem*)\n"
       << "  segment length      min 0.005 / max 0.01\n"
       << "  --meshing kinetic    --mesh-workers 4  --job-processes 0\n"
-      << "  meshing cutoffs     alpha 10 / branch-alpha 10 / look-ahead 0 / spline-tension 1\n"
+      << "  meshing cutoffs     alpha 5 / branch-alpha 5 / look-ahead 0 / spline-tension 1\n"
       << "  OBJ export          on: bark.obj, full_combined.obj, full_by_segment.obj\n"
       << "\n"
       << "Options\n"

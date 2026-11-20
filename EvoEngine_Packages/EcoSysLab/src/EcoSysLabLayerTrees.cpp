@@ -379,3 +379,28 @@ void EcoSysLabLayer::ExportAllTrees(const std::filesystem::path& path) const {
     }
   }
 }
+
+void EcoSysLabLayer::ExportAllTreeSkeletons(const std::filesystem::path& path) const {
+  const auto scene = GetScene();
+  const std::vector<Entity>* tree_entities = scene->UnsafeGetPrivateComponentOwnersList<Tree>();
+  if (!tree_entities) {
+    return;
+  }
+  try {
+    YAML::Emitter out;
+    out << YAML::BeginMap << YAML::Key << "Trees" << YAML::Value << YAML::BeginSeq;
+    for (const auto& entity : *tree_entities) {
+      const auto tree = scene->GetOrSetPrivateComponent<Tree>(entity).lock();
+      out << YAML::BeginMap;
+      out << YAML::Key << "Name" << YAML::Value << scene->GetEntityName(entity);
+      out << YAML::Key << "GlobalTransform" << YAML::Value << scene->GetDataComponent<GlobalTransform>(entity).value;
+      tree->ExportNodeGraph(out);
+      tree->ExportFlowGraph(out);
+      out << YAML::EndMap;
+    }
+    out << YAML::EndSeq << YAML::EndMap;
+    std::ofstream(path) << out.c_str();
+  } catch (const std::exception& e) {
+    EVOENGINE_ERROR(std::string("Failed to export tree skeletons: ") + e.what());
+  }
+}
