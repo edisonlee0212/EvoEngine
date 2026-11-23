@@ -5168,6 +5168,7 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
     if (!loaded_from_cache) {
       auto& boundary_mesh = tree_mesher_->getBoundaryMesh();
       auto& boundary_vertex_to_strand_id = tree_mesher_->getBoundaryVertexToStrandId();
+      const auto& boundary_vertex_kinetic_times = tree_mesher_->getBoundaryVertexKineticTimes();
 
       boundary_distances_by_vertex.resize(boundary_mesh.getVertexCount(), 0.0f);
       for (size_t i = 0; i < boundary_mesh.getVertexCount(); i++) {
@@ -5175,7 +5176,7 @@ bool DsKineticVoronoiMeshing::RunMeshingAlgorithm(
 
         // as a heuristic, just use the bottom boundary distance if height is <= 0, otherwise use the top boundary
         // distance
-        float height = boundary_mesh.getVertices()[i][2];
+        const double height = boundary_vertex_kinetic_times[i];
         if (height <= 0.0f) {
           boundary_distances_by_vertex[i] = bottom_boundary_distances_by_strand_id[strand_id];
         } else {
