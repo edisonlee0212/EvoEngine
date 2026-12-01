@@ -121,6 +121,9 @@ struct EnvironmentProperties {
   glm::vec3 color = glm::vec3(1, 1, 1);
   bool use_environmental_map = false;
   cudaTextureObject_t environmental_map = 0;
+  const glm::vec4* environment_pdf = nullptr;
+  uint32_t environment_pdf_width = 0;
+  uint32_t environment_pdf_height = 0;
   struct {
     float earth_radius = 6360;       // In the paper this is usually Rg or Re (radius ground, eart)
     float atmosphere_radius = 6420;  // In the paper this is usually R or Ra (radius atmosphere)
@@ -140,6 +143,8 @@ struct EnvironmentProperties {
            properties.environment_rotation != environment_rotation || properties.gamma != gamma ||
            properties.sun_direction != sun_direction || properties.sun_color != sun_color ||
            properties.color != color || properties.environmental_map != environmental_map ||
+           properties.environment_pdf != environment_pdf || properties.environment_pdf_width != environment_pdf_width ||
+           properties.environment_pdf_height != environment_pdf_height ||
            properties.atmosphere.earth_radius != atmosphere.earth_radius ||
            properties.atmosphere.atmosphere_radius != atmosphere.atmosphere_radius ||
            properties.atmosphere.hr != atmosphere.hr || properties.atmosphere.hm != atmosphere.hm ||
@@ -153,9 +158,13 @@ struct EnvironmentProperties {
 struct RayProperties {
   int bounces = 4;
   int samples = 1;
+  int hemisphere_samples = 1;  // Illumination directions per sampled surface position.
+  bool hdr_importance_sampling = false;
 
   [[nodiscard]] bool Changed(const RayProperties& properties) const {
-    return properties.bounces != bounces || properties.samples != samples;
+    return properties.bounces != bounces || properties.samples != samples ||
+           properties.hemisphere_samples != hemisphere_samples ||
+           properties.hdr_importance_sampling != hdr_importance_sampling;
   }
 
   void DrawGui();
@@ -249,7 +258,7 @@ struct SurfaceMaterial;
 struct RayTracedMaterial {
   MaterialType material_type = MaterialType::Default;
 
-  BtfBase* btf_base;
+  std::shared_ptr<const BtfBase> btf_base;
   evo_engine::MaterialProperties material_properties;
 
   std::shared_ptr<CudaImage> albedo_texture;
@@ -321,6 +330,7 @@ struct RayTracedInstance {
 
   uint64_t geometry_map_key = 0;
   uint64_t material_map_key = 0;
+  uint64_t cutout_material_key = 0;
   glm::mat4 global_transform;
   bool remove_flag = true;
 };

@@ -16,6 +16,7 @@ struct BtfBase {
   Pdf6D<glm::vec3> pdf6d;
 
   bool hdr = false;
+  bool divide_rgb_by_256 = true;
   float hdr_value = 1.0f;
 
   float tex_coord_multiplier = 1.0f;

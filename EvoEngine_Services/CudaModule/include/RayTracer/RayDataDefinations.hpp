@@ -306,7 +306,8 @@ struct SurfaceCompressedBtf {
     ComputeAngles(-view_dir, normal, tangent, view_theta, view_phi);
     ComputeAngles(illumination_dir, normal, tangent, illumination_theta, illumination_phi);
     btf.GetValueDeg(tex_coord, illumination_theta, illumination_phi, view_theta, view_phi, out);
-    out /= 256.0f;
+    if (btf.divide_rgb_by_256)
+      out /= 256.0f;
   }
 
 #pragma endregion
@@ -319,6 +320,7 @@ struct SBT {
   void *geometry;
   MaterialType material_type;
   void *material;
+  const SurfaceMaterial *cutout_material;
 
   __device__ HitInfo GetHitInfo(glm::vec3 &ray_direction, bool check_normal = true) const {
     HitInfo ret_val;

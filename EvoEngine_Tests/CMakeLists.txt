@@ -59,6 +59,7 @@ set(EVOENGINE_TEST_SOURCES
 	Core/LSystemLeafAtlasUvTest.cpp
 	Core/LSystemInteractivePublishTest.cpp
 	Core/SorghumInitialLeafAzimuthTest.cpp
+	Core/SorghumPanicleProbabilityTest.cpp
 	Core/IlluminationVoxelGridTest.cpp
 	Core/PrefabFieldTest.cpp
 	Rendering/RenderDemoPythonApiTest.cpp
@@ -104,6 +105,16 @@ add_dependencies(EvoEngine_RenderTests EvoEngine_Tests)
 set_property(TARGET EvoEngine_RenderTests PROPERTY FOLDER Tests)
 
 if(TARGET CudaModuleService)
+	add_executable(EvoEngine_IlluminationTests Rendering/IlluminationSamplingTest.cpp)
+	target_include_directories(EvoEngine_IlluminationTests PRIVATE ${EVOENGINE_INCLUDES})
+	target_compile_definitions(EvoEngine_IlluminationTests PRIVATE ${EVOENGINE_DEFS})
+	target_link_libraries(EvoEngine_IlluminationTests PRIVATE CudaModuleService EvoEngine_SDK GTest::gtest_main)
+	set_target_properties(EvoEngine_IlluminationTests PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/EvoEngine_App/$<CONFIG>")
+	add_dependencies(EvoEngine_RenderTests EvoEngine_IlluminationTests)
+	gtest_discover_tests(EvoEngine_IlluminationTests
+		WORKING_DIRECTORY "$<TARGET_FILE_DIR:EvoEngine_IlluminationTests>"
+		PROPERTIES LABELS "render,cuda,illumination" RUN_SERIAL TRUE)
 	foreach(binding IN ITEMS PyEvoEngine PyDigitalAgriculture)
 		if(TARGET ${binding})
 			add_test(NAME VolumetricCloudPython.${binding}
@@ -331,7 +342,7 @@ gtest_discover_tests(EvoEngine_Tests
 	)
 gtest_discover_tests(EvoEngine_Tests
 	WORKING_DIRECTORY "$<TARGET_FILE_DIR:EvoEngine_Tests>"
-	TEST_FILTER LSystemLeafAtlasUv.*:LSystemLeafMorphology.*:LSystemSorghumTillers.*:LSystemSorghumPanicle.*:LSystemInteractivePublish.*:SorghumInitialLeafAzimuthTest.*
+	TEST_FILTER LSystemLeafAtlasUv.*:LSystemLeafMorphology.*:LSystemSorghumTillers.*:LSystemSorghumPanicle.*:LSystemInteractivePublish.*:SorghumInitialLeafAzimuthTest.*:SorghumPanicleProbabilityTest.*
 	PROPERTIES LABELS "core,lsystem,geometry,sorghum"
 	)
 gtest_discover_tests(EvoEngine_Tests

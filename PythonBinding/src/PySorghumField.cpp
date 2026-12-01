@@ -8,6 +8,8 @@
 #include <map>
 #include <random>
 #include <stdexcept>
+#include "BtfMeshRenderer.hpp"
+#include "CBTFGroup.hpp"
 #include "GeometryStorage.hpp"
 #include "Jobs.hpp"
 #include "LSystemRuleHelpers.hpp"
@@ -315,10 +317,6 @@ bool AppendParbarPanelSamplers(const std::shared_ptr<Scene>& scene, const Parbar
     samplers.emplace_back(sampler);
   }
   return true;
-}
-
-float IlluminationScalar(const glm::vec3& energy) {
-  return glm::dot(energy, glm::vec3(0.2126f, 0.7152f, 0.0722f));
 }
 
 bool RunLSystemSorghumProject(const std::filesystem::path& project_path,
@@ -861,6 +859,66 @@ size_t GrowSorghumLsPlantsToAdulthood(const int seed_base, const std::string& cu
   return plants.size();
 }
 
+// A generated SorghumLS publishes one mesh containing all leaves of a plant.
+std::map<std::string, Entity> GrownLeafEntities(const std::shared_ptr<Scene>& scene, const std::string& cultivar) {
+  if (!scene)
+    throw std::runtime_error("Load the sorghum project first");
+  std::map<std::string, Entity> leaves;
+  for (const auto plant : scene->GetPrivateComponentOwnersList<SorghumLS>()) {
+    const auto name = scene->GetEntityName(plant);
+    if (!cultivar.empty() && CultivarFromPlantName(name) != cultivar)
+      continue;
+    bool found = false;
+    for (const auto leaf : scene->GetChildren(plant)) {
+      if (scene->GetEntityName(leaf) != "Sorghum Leaves" || !scene->HasPrivateComponent<MeshRenderer>(leaf))
+        continue;
+      const auto mesh = scene->GetOrSetPrivateComponent<MeshRenderer>(leaf).lock()->mesh.Get<Mesh>();
+      if (mesh && !mesh->UnsafeGetTriangles().empty()) {
+        if (!leaves.emplace(name, leaf).second)
+          throw std::runtime_error("Ambiguous L-system plant or leaf mesh: " + name);
+        found = true;
+      }
+    }
+    if (!found)
+      throw std::runtime_error("Grow the plants and wait for geometry before assigning leaf BTF: " + name);
+  }
+  if (leaves.empty())
+    throw std::invalid_argument("No matching grown L-system plants: " + cultivar);
+  return leaves;
+}
+
+size_t SetSorghumLeafBtf(const std::filesystem::path& asset_path, const std::string& cultivar, const uint32_t seed) {
+  const auto scene = ApplicationContext::Get().GetActiveScene();
+  const auto leaves = GrownLeafEntities(scene, cultivar);
+  const auto resolved = std::filesystem::weakly_canonical(ProjectManager::GetAssetsFolderPath() / asset_path);
+  if (!ProjectManager::IsInAssetsFolder(resolved) || !std::filesystem::is_regular_file(resolved))
+    throw std::invalid_argument("Expected a BTF file in the active project's Assets directory: " + asset_path.string());
+  const auto extension = resolved.extension();
+  if (extension != ".btf" && extension != ".cbtf" && extension != ".cbtfgroup")
+    throw std::invalid_argument("Expected .btf, .cbtf or .cbtfgroup");
+  const auto asset = ProjectManager::GetOrCreateAsset(ProjectManager::GetAssetsRelativePath(resolved));
+  std::vector<std::shared_ptr<BtfMaterial>> materials;
+  if (const auto group = std::dynamic_pointer_cast<CBTFGroup>(asset)) {
+    for (auto& ref : group->btfs)
+      materials.push_back(ref.Get<BtfMaterial>());
+  } else {
+    materials.push_back(std::dynamic_pointer_cast<BtfMaterial>(asset));
+  }
+  if (materials.empty() || std::any_of(materials.begin(), materials.end(), [](const auto& material) {
+        return !material || !material->btf_base.has_data;
+      }))
+    throw std::runtime_error("Empty or unresolved BTF material data: " + asset_path.string());
+  std::mt19937 rng(seed);
+  std::uniform_int_distribution<size_t> choose(0, materials.size() - 1);
+  for (const auto& [name, leaf] : leaves) {
+    const auto renderer = scene->GetOrSetPrivateComponent<BtfMeshRenderer>(leaf).lock();
+    renderer->mesh = scene->GetOrSetPrivateComponent<MeshRenderer>(leaf).lock()->mesh;
+    renderer->btf = materials[choose(rng)];
+    renderer->SetEnabled(true);
+  }
+  return leaves.size();
+}
+
 void SetSunDirection(glm::vec3 angles) {
   // adopted from RayTracerLayer::SetSunDirection, note the order of angles is (x, y, z) = (pitch, yaw, roll)
   auto ray_tracer_layer = ApplicationContext::Get().GetLayer<RayTracerLayer>();
@@ -890,14 +948,16 @@ Handle CreateParbarTopFaceSensorGroup(const uint32_t samples_per_panel) {
 }
 
 void EstimatePARSensors(const Handle& sensor_group_handle, const int samples, const int bounces,
-                        const float push_normal_distance, const int seed) {
+                        const float push_normal_distance, const int seed, const int hemisphere_samples,
+                        const bool hdr_importance_sampling) {
   const auto sensor_group_asset = PyEvoEngine::GetAsset(sensor_group_handle);
   const auto sensors = std::dynamic_pointer_cast<PARSensorGroup>(sensor_group_asset);
   if (!sensors) {
     EVOENGINE_ERROR("EstimatePARSensors failed: invalid PARSensorGroup")
     return;
   }
-  if (samples <= 0 || bounces < 0 || !std::isfinite(push_normal_distance) || push_normal_distance < 0)
+  if (samples <= 0 || hemisphere_samples <= 0 || bounces < 0 || !std::isfinite(push_normal_distance) ||
+      push_normal_distance < 0)
     throw std::invalid_argument("Invalid sensor sampling settings");
   const auto scene = ApplicationContext::Get().GetActiveScene();
   const auto layer = ApplicationContext::Get().GetLayer<RayTracerLayer>();
@@ -905,9 +965,18 @@ void EstimatePARSensors(const Handle& sensor_group_handle, const int samples, co
     throw std::runtime_error("Missing measurement scene or RayTracerLayer");
   TransformGraph::CalculateTransformGraphs(scene, false);
   layer->UpdateScene(scene);
+  const auto& environment = layer->environment_properties;
+  if (hdr_importance_sampling &&
+      (environment.environmental_lighting_type != EnvironmentalLightingType::Scene ||
+       !environment.use_environmental_map || !environment.environmental_map || !environment.environment_pdf ||
+       environment.environment_pdf_width == 0 || environment.environment_pdf_height == 0))
+    throw std::runtime_error(
+        "HDR importance sampling requires an imported scene environment cubemap with a nonempty luminance CDF");
   RayProperties ray_properties{};
   ray_properties.samples = samples;
   ray_properties.bounces = bounces;
+  ray_properties.hemisphere_samples = hemisphere_samples;
+  ray_properties.hdr_importance_sampling = hdr_importance_sampling;
   // CUDA is linked statically into both the package and binding; use the instance that owns this layer's scene.
   CudaModule::EstimateIlluminationRayTracing(layer->environment_properties, ray_properties, sensors->samplers, seed,
                                              push_normal_distance, layer->GetIlluminationClouds());
@@ -917,7 +986,6 @@ struct ParbarProbeRecord {
   std::string cultivar, sensor_bar_level;
   uint32_t column;
   glm::vec3 position, normal, energy;
-  float scalar;
 };
 
 std::vector<ParbarProbeRecord> GetParbarTopFaceSensorResults(const Handle& handle, uint32_t samples_per_panel) {
@@ -929,7 +997,7 @@ std::vector<ParbarProbeRecord> GetParbarTopFaceSensorResults(const Handle& handl
     const auto& panel = kParbarPanels[i / samples_per_panel];
     const auto& sample = sensors->samplers[i];
     result.push_back({panel.cultivar, panel.sensor_bar_level, static_cast<uint32_t>(i % samples_per_panel),
-                      sample.v_0.position, sample.v_0.normal, sample.energy, IlluminationScalar(sample.energy)});
+                      sample.v_0.position, sample.v_0.normal, sample.energy});
   }
   return result;
 }
@@ -958,6 +1026,33 @@ bool WaitForProjectIdle(const int max_frames) {
   }
   EVOENGINE_ERROR("Field geometry did not become ready within the frame limit")
   return false;
+}
+
+py::dict GetSorghumLsVegetativeYBounds(const bool include_culm) {
+  const auto scene = ApplicationContext::Get().GetActiveScene();
+  if (!scene)
+    throw std::runtime_error("No active field scene");
+  py::dict bounds;
+  for (const auto entity : scene->GetPrivateComponentOwnersList<SorghumLS>()) {
+    const auto plant = scene->GetOrSetPrivateComponent<SorghumLS>(entity).lock();
+    const auto snapshot = plant->GetGeometrySnapshot();
+    if (!snapshot || snapshot->culm_vertices.empty() || snapshot->leaf_vertices.empty())
+      throw std::runtime_error("Vegetative bounds require grown culm and leaf geometry");
+    const auto transform = scene->GetDataComponent<GlobalTransform>(entity);
+    float low = std::numeric_limits<float>::max();
+    float high = std::numeric_limits<float>::lowest();
+    for (const auto vertices : {&snapshot->culm_vertices, &snapshot->leaf_vertices}) {
+      if (!include_culm && vertices == &snapshot->culm_vertices)
+        continue;
+      for (const auto& vertex : *vertices) {
+        const float y = transform.TransformPoint(vertex.position).y;
+        low = std::min(low, y);
+        high = std::max(high, y);
+      }
+    }
+    bounds[py::str(scene->GetEntityName(entity))] = py::make_tuple(low, high);
+  }
+  return bounds;
 }
 
 py::list GetSorghumLsFieldState() {
@@ -1028,10 +1123,46 @@ void PyDigitalAgriculture::RegisterSorghumFieldBindings(py::module& m) {
         py::arg("ambient_light_intensity") = 0.1f, py::arg("gamma") = 2.2f);
   m.def("CreateParbarTopFaceSensorGroup", &CreateParbarTopFaceSensorGroup, py::arg("samples_per_panel") = 50);
   m.def("EstimatePARSensors", &EstimatePARSensors, py::arg("sensor_group_handle"), py::arg("samples") = 128,
-        py::arg("bounces") = 4, py::arg("push_normal_distance") = 0.001f, py::arg("seed") = 1);
+        py::arg("bounces") = 4, py::arg("push_normal_distance") = 0.001f, py::arg("seed") = 1,
+        py::arg("hemisphere_samples") = 1, py::arg("hdr_importance_sampling") = false);
   m.def("GetParbarTopFaceSensorResults", &GetParbarTopFaceSensorResults, py::arg("sensor_group_handle"),
         py::arg("samples_per_panel") = 50);
   m.def("GetSorghumLsFieldState", &GetSorghumLsFieldState);
+  m.def("SetSorghumLeafBtf", &SetSorghumLeafBtf, py::arg("asset_path"), py::arg("cultivar") = "", py::arg("seed") = 0,
+        "Assign a measured material or group to published SorghumLS leaves and return the plant count.");
+  m.def(
+      "GetSorghumLeafBtfState",
+      [](const std::string& cultivar) {
+        const auto scene = ApplicationContext::Get().GetActiveScene();
+        py::dict state;
+        for (const auto& [name, leaf] : GrownLeafEntities(scene, cultivar)) {
+          std::shared_ptr<BtfMaterial> material;
+          if (scene->HasPrivateComponent<BtfMeshRenderer>(leaf)) {
+            const auto renderer = scene->GetOrSetPrivateComponent<BtfMeshRenderer>(leaf).lock();
+            if (renderer->IsEnabled())
+              material = renderer->btf.Get<BtfMaterial>();
+          }
+          state[py::str(name)] =
+              material ? py::cast(material->GetAssetsFolderRelativePath().generic_string()) : py::none();
+        }
+        return state;
+      },
+      py::arg("cultivar") = "");
+  m.def(
+      "ClearSorghumLeafBtf",
+      [](const std::string& cultivar) {
+        const auto scene = ApplicationContext::Get().GetActiveScene();
+        size_t removed = 0;
+        for (const auto& [name, leaf] : GrownLeafEntities(scene, cultivar)) {
+          if (scene->HasPrivateComponent<BtfMeshRenderer>(leaf)) {
+            scene->RemovePrivateComponent<BtfMeshRenderer>(leaf);
+            ++removed;
+          }
+        }
+        return removed;
+      },
+      py::arg("cultivar") = "");
+  m.def("GetSorghumLsVegetativeYBounds", &GetSorghumLsVegetativeYBounds, py::arg("include_culm") = true);
   m.def("GetSorghumLsInitialLeafAzimuths", [] {
     py::dict result;
     const auto scene = ApplicationContext::Get().GetActiveScene();
@@ -1049,6 +1180,5 @@ void PyDigitalAgriculture::RegisterSorghumFieldBindings(py::module& m) {
       .def_readonly("column", &ParbarProbeRecord::column)
       .def_readonly("position", &ParbarProbeRecord::position)
       .def_readonly("normal", &ParbarProbeRecord::normal)
-      .def_readonly("energy", &ParbarProbeRecord::energy)
-      .def_readonly("scalar", &ParbarProbeRecord::scalar);
+      .def_readonly("energy", &ParbarProbeRecord::energy);
 }

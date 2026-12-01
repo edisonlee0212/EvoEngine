@@ -36,3 +36,28 @@ The actual timestamps in the CSV files span these segments (all dates in 2021). 
 The July 23 presentation documents seven placement periods from Jun 29 through Jul 21. The CSVs contain additional later periods through Sep 23. The presentation's separate RGB/laser scanner dates are not PAR measurement dates.
 
 The presentation flags several data-quality issues: B2 and B3 were captured under each other's dataset field labels; calibration errors are visible; the mounting poles cast shadows; and diffuser deformation changes with temperature. The `_cal` filenames indicate calibrated values, but the presentation says that calibration should be improved using the raw measurements. Verify the B channel-to-height mapping and re-calibration before treating these values as ground truth for light simulation. The documents do not give precise sensor heights. For field comparison, align the same plot, timestamp, canopy height, and light condition; calculate canopy transmission only after that correction. The engine's RGB illumination result also needs a calibrated spectral conversion before direct comparison with PAR photon flux.
+
+
+## Middle-channel follow-up (2026-11-21)
+
+The collaborator handoff's `docs/field_targets/parbar_synthesis_report.md`
+(lines 489-491) states that the delivered calibrated B Above/At columns
+already account for the documented B2/B3 field transposition: Above carries
+b2 parameters and At carries b3. Existing processing follows those delivered
+column labels and does not swap them again. The supplied calibration has not
+been independently redone. The same report flags device A's At channel as
+reading low throughout the season, and the collaborator's screening script
+excluded At from its calibration targets.
+
+The new read-only middle/top audit retains inversions. It found 346 station-
+minutes with middle>top even after the old validity mask (326 BTx623, 20
+Pawaga), across the season. None occurs on July 26 or September 21 at position
+Y in the comparison windows; their second-level data also have no inversion
+when top>50. Exact episode/time/value tables and new 270-seed middle/top
+figures are in `out/tau_current/middle_bar_processing_20261121`. See
+`docs/tau-diurnal-current-engine.md` for scope, filtering and geometry.
+
+The real protocol specifies the solar panel north of the northernmost pole,
+with its face tilted slightly south. The modeled panels are on the north
+side but nearly horizontal. The field documents do not supply numeric
+heights, panel dimensions, or the southward tilt angle.

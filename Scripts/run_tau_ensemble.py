@@ -25,6 +25,8 @@ def digest(path):
 
 def check_run_configuration(folder, project, descriptors, hashes):
     run = json.loads((folder/'run.json').read_text())
+    if run.get('hemisphere_samples', 1) != 1:
+        raise ValueError(f'Run hemisphere sampling differs from this ensemble: {folder}')
     expected = dict(project=str(project), samples=128, bounces=4, leaf_vsub=.02,
                     leaf_hsub=4, push_normal_distance=.001,
                     descriptors=dict(zip(('BTX', 'Pawaga'),
@@ -164,7 +166,7 @@ def main():
     dates = sorted(args.dates)
     descriptors = tuple(d.replace('_no_panicle', '') for d in DESCRIPTORS) if args.panicles else DESCRIPTORS
     reuse = args.reuse.resolve() if args.reuse else None
-    inputs = [Path(__file__), ROOT/'Scripts/run_tau_diurnal.py', field_path,
+    inputs = [Path(__file__), ROOT/'Scripts/run_tau_diurnal.py', ROOT/'Scripts/tau_probe_processing.py', field_path,
               ROOT/'Scripts/fit_tau_parbar_supports.py', ROOT/'Scripts/tau_diurnal/measured_bars.json', project]
     inputs += [ROOT/f'Scripts/tau_diurnal/sun_positions_{d.replace("-", "")}.csv' for d in dates]
     runtime = ROOT/'out/install/vs2026-x64/python'

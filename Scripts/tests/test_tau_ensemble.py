@@ -52,6 +52,14 @@ class EnsembleTest(unittest.TestCase):
             ensemble.check_run_configuration(folder, project, ensemble.DESCRIPTORS, run['hashes'])
             with self.assertRaises(ValueError):
                 ensemble.check_run_configuration(folder, project, ensemble.DESCRIPTORS, {'binding.pyd': 'changed'})
+            run['hemisphere_samples'] = 1
+            (folder/'run.json').write_text(json.dumps(run))
+            ensemble.check_run_configuration(folder, project, ensemble.DESCRIPTORS, run['hashes'])
+            run['hemisphere_samples'] = 4
+            (folder/'run.json').write_text(json.dumps(run))
+            with self.assertRaises(ValueError):
+                ensemble.check_run_configuration(folder, project, ensemble.DESCRIPTORS, run['hashes'])
+            run['hemisphere_samples'] = 1
             run['bounces'] = 2
             (folder/'run.json').write_text(json.dumps(run))
             with self.assertRaises(ValueError):
@@ -61,6 +69,23 @@ class EnsembleTest(unittest.TestCase):
         band = self.band().query("date == '2021-09-21'")
         self.assertEqual(len(band), 4)
         self.assertTrue(ensemble.stability(band, band, .01)['passed'])
+
+    def test_load_run_accepts_raw_rgb_and_legacy_probe_csv(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            folder = Path(temporary)
+            (folder/'run.json').write_text(json.dumps(dict(status='complete',seed=7101,plant_count=204)))
+            pd.DataFrame([dict(time_mst='08:15',valid=True,BTX_top=2.,BTX_bottom=1.,BTX_tau=.5,
+                               Pawaga_top=2.,Pawaga_bottom=1.,Pawaga_tau=.5)]).to_csv(folder/'tau.csv',index=False)
+            probes = pd.DataFrame([
+                dict(time_mst='08:15',cultivar=g,level=level,column=i,x=0.,y=0.,z=0.,
+                     scalar=2. if level=='top' else 1.,energy_r=3.,energy_g=2.,energy_b=.5)
+                for g in ('BTX','Pawaga') for level in ('top','middle','bottom') for i in range(50)])
+            probes.to_csv(folder/'probes.csv',index=False)
+            with_rgb = ensemble.load_run(folder,'2021-07-26',7101,['08:15'])
+            self.assertEqual(with_rgb.tau.tolist(),[.5,.5])
+            probes.drop(columns=['energy_r','energy_g','energy_b']).to_csv(folder/'probes.csv',index=False)
+            legacy = ensemble.load_run(folder,'2021-07-26',7101,['08:15'])
+            pd.testing.assert_frame_equal(with_rgb,legacy,check_exact=True)
 
 
 if __name__ == '__main__':

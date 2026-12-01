@@ -12,6 +12,8 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from tau_probe_processing import legacy_illumination_scalar
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(__file__).resolve().parent / 'tau_diurnal'
 SCENE = 'ManualAssets/Scenes/Sorghum_PositionY_PARBAR45_Supported.evescene'
@@ -22,9 +24,10 @@ PROBES = 50
 def summarize(records):
     panels = defaultdict(list)
     for record in records:
-        if not math.isfinite(record.scalar) or record.scalar < 0:
+        scalar = legacy_illumination_scalar(record.energy)
+        if not math.isfinite(scalar) or scalar < 0:
             raise ValueError('Nonfinite or negative probe energy')
-        panels[record.cultivar, record.sensor_bar_level].append(record.scalar)
+        panels[record.cultivar, record.sensor_bar_level].append(scalar)
     expected = {(g, level) for g in ('BTX', 'Pawaga') for level in ('top', 'middle', 'bottom')}
     if set(panels) != expected or any(len(v) != PROBES for v in panels.values()):
         raise ValueError('Expected six complete 50-probe panels')
@@ -73,15 +76,18 @@ def main():
     parser.add_argument('--sun-csv', type=Path, default=DATA / 'sun_positions_20210726.csv')
     parser.add_argument('--btx-descriptor', default='BTX623_20210726_v6.sorghumls')
     parser.add_argument('--pawaga-descriptor', default='Pawaga_20210726_v8.sorghumls')
+    parser.add_argument('--leaf-btf', help='Optional leaf .btf, .cbtf, or .cbtfgroup path relative to project Assets')
     parser.add_argument('--seed', type=int, default=7101)
     parser.add_argument('--samples', type=int, default=128)
+    parser.add_argument('--hemisphere-samples', type=int, default=1,
+                        help='Hemisphere directions per sample; one direct-sun ray remains per sample')
     parser.add_argument('--bounces', type=int, default=4)
     parser.add_argument('--leaf-vsub', type=float, default=.02)
     parser.add_argument('--leaf-hsub', type=int, default=4)
     parser.add_argument('--output', type=Path, default=ROOT / 'out/tau_current/july26_s7101')
     args = parser.parse_args()
-    if args.samples <= 0 or args.bounces < 0 or args.seed < 0:
-        parser.error('Samples must be positive; bounces and seed must be nonnegative')
+    if args.samples <= 0 or args.hemisphere_samples <= 0 or args.bounces < 0 or args.seed < 0:
+        parser.error('Samples and hemisphere samples must be positive; bounces and seed must be nonnegative')
     module_dir, project, output, sun_csv = (p.resolve() for p in (args.module_dir, args.project, args.output, args.sun_csv))
     if (output / 'tau.csv').exists():
         raise FileExistsError(f'Choose a new output directory; existing results: {output}')
@@ -102,11 +108,13 @@ def main():
     start = time.monotonic()
     manifest = dict(status='running', binding=evo.__file__, project=str(project), sun_csv=str(sun_csv), seed=args.seed,
                     descriptors=descriptors, descriptor_schedule='fixed_for_day', parbar_order='south_to_north',
-                    samples=args.samples, bounces=args.bounces, push_normal_distance=.001,
+                    samples=args.samples, hemisphere_samples=args.hemisphere_samples,
+                    bounces=args.bounces, push_normal_distance=.001,
                     leaf_vsub=args.leaf_vsub, leaf_hsub=args.leaf_hsub,
-                    measurement='Current engine CudaModule::EstimateIlluminationRayTracing with PARSensorGroup probes; unchanged CUDA integrator',
+                    measurement='Current engine CUDA PARSensorGroup; averaged uniform hemisphere directions plus one direct-sun sample',
                     hashes={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in
-                            [Path(evo.__file__), sun_csv, DATA/'measured_bars.json', module_dir/'EvoEngine_SDK.dll',
+                            [Path(evo.__file__), Path(__file__).with_name('tau_probe_processing.py'),
+                             sun_csv, DATA/'measured_bars.json', module_dir/'EvoEngine_SDK.dll',
                              module_dir/'Packages/LSystemPackage.dll', module_dir/'Packages/DigitalAgriculturePackage.dll',
                              project.parent/'Assets'/SCENE]
                             + [project.parent / 'Assets' / p for p in descriptors.values()]})
@@ -146,6 +154,14 @@ def main():
         if {tuple(round(v, 4) for v in p['position'][::2]) for p in plants} != expected_xz:
             raise RuntimeError('Plant coordinates do not match the full layout')
         (output/'plants.json').write_text(json.dumps(plants, indent=2))
+        if args.leaf_btf:
+            if evo.SetSorghumLeafBtf(args.leaf_btf, seed=args.seed) != len(plants):
+                raise RuntimeError('Leaf BTF assignment did not cover the field')
+            assigned = dict(evo.GetSorghumLeafBtfState())
+            manifest['leaf_btf'] = dict(source=args.leaf_btf, seed=args.seed, assignments=assigned)
+            for material_path in set(assigned.values()) | {args.leaf_btf}:
+                path = project.parent/'Assets'/material_path
+                manifest['hashes'][str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
         handle = evo.CreateParbarTopFaceSensorGroup(PROBES)
         records = list(evo.GetParbarTopFaceSensorResults(handle, PROBES))
         reference = supported_bar_reference(json.loads((DATA/'measured_bars.json').read_text()))
@@ -158,17 +174,19 @@ def main():
             summary = csv.DictWriter(summary_file, fieldnames=columns)
             summary.writeheader()
             probes = csv.writer(probe_file)
-            probes.writerow(['time_mst','cultivar','level','column','x','y','z','scalar'])
+            probes.writerow(['time_mst','cultivar','level','column','x','y','z','scalar',
+                             'energy_r','energy_g','energy_b'])
             for index, b in enumerate(bins):
                 angles = evo.Vec3()
                 angles.x, angles.y, angles.z = float(b['elevation_deg']), 270-float(b['azimuth_deg']), 0
                 evo.SetSunDirection(angles)
-                evo.EstimatePARSensors(handle, args.samples, args.bounces, .001, index+1)
+                evo.EstimatePARSensors(handle, args.samples, args.bounces, .001, index+1, args.hemisphere_samples)
                 records = list(evo.GetParbarTopFaceSensorResults(handle, PROBES))
                 values = summarize(records)
                 summary.writerow({**b, **values})
                 probes.writerows([b['time_mst'], r.cultivar, r.sensor_bar_level, r.column,
-                                  r.position.x, r.position.y, r.position.z, r.scalar] for r in records)
+                                  r.position.x, r.position.y, r.position.z, legacy_illumination_scalar(r.energy),
+                                  r.energy.x, r.energy.y, r.energy.z] for r in records)
                 summary_file.flush()
                 probe_file.flush()
                 print(f"[{index+1}/{len(bins)}] {b['time_mst']}: BTX={values['BTX_tau']:.5f}, Pawaga={values['Pawaga_tau']:.5f}", flush=True)

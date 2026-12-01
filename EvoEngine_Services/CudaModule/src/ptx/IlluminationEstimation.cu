@@ -63,6 +63,76 @@ static __forceinline__ __device__ void SampleTriangleSurface(const Vertex &a, co
   normal = normal_sign * glm::normalize(w0 * a.normal + w1 * b.normal + w2 * c.normal);
 }
 
+static __forceinline__ __device__ float EnvironmentPdf(const EnvironmentProperties &environment,
+                                                        const glm::vec3 &world_direction) {
+  if (!environment.environment_pdf || environment.environment_pdf_width == 0 || environment.environment_pdf_height == 0)
+    return 0.f;
+  const auto local = EnvironmentLocalDirection(world_direction, environment.environment_rotation);
+  const float u = glm::fract(glm::atan(local.z, local.x) / (2.f * glm::pi<float>()) + .5f);
+  const float v = glm::asin(glm::clamp(local.y, -1.f, 1.f)) / glm::pi<float>() + .5f;
+  const uint32_t x = glm::min(static_cast<uint32_t>(u * environment.environment_pdf_width),
+                              environment.environment_pdf_width - 1u);
+  const uint32_t y = glm::min(static_cast<uint32_t>(v * environment.environment_pdf_height),
+                              environment.environment_pdf_height - 1u);
+  return glm::max(environment.environment_pdf[static_cast<size_t>(y) * environment.environment_pdf_width + x].b, 0.f);
+}
+
+static __forceinline__ __device__ glm::vec3 SampleEnvironment(Random &random,
+                                                              const EnvironmentProperties &environment) {
+  const float marginal_sample = glm::min(random(), 0.99999994f);
+  const float conditional_sample = glm::min(random(), 0.99999994f);
+  uint32_t low = 0, high = environment.environment_pdf_height - 1u;
+  while (low < high) {
+    const uint32_t mid = (low + high) / 2u;
+    if (marginal_sample < environment.environment_pdf[(static_cast<size_t>(mid) + 1u) *
+                                                       environment.environment_pdf_width - 1u].g)
+      high = mid;
+    else
+      low = mid + 1u;
+  }
+  const uint32_t row = low;
+  low = 0;
+  high = environment.environment_pdf_width - 1u;
+  while (low < high) {
+    const uint32_t mid = (low + high) / 2u;
+    if (conditional_sample < environment.environment_pdf[static_cast<size_t>(row) *
+                                                          environment.environment_pdf_width + mid].r)
+      high = mid;
+    else
+      low = mid + 1u;
+  }
+  const uint32_t column = low;
+  const size_t index = static_cast<size_t>(row) * environment.environment_pdf_width + column;
+  const float marginal_previous =
+      row > 0 ? environment.environment_pdf[static_cast<size_t>(row) * environment.environment_pdf_width - 1u].g : 0.f;
+  const float marginal_current =
+      environment.environment_pdf[(static_cast<size_t>(row) + 1u) * environment.environment_pdf_width - 1u].g;
+  const float conditional_previous = column > 0 ? environment.environment_pdf[index - 1u].r : 0.f;
+  const float conditional_current = environment.environment_pdf[index].r;
+  const float marginal_probability = marginal_current - marginal_previous;
+  const float conditional_probability = conditional_current - conditional_previous;
+  const float row_fraction = marginal_probability > 0.f
+                                 ? glm::clamp((marginal_sample - marginal_previous) / marginal_probability, 0.f, 1.f)
+                                 : 0.f;
+  const float column_fraction = conditional_probability > 0.f
+                                    ? glm::clamp((conditional_sample - conditional_previous) /
+                                                     conditional_probability,
+                                                 0.f, 1.f)
+                                    : 0.f;
+  const float elevation_0 = (float(row) / float(environment.environment_pdf_height) - .5f) * glm::pi<float>();
+  const float elevation_1 = (float(row + 1u) / float(environment.environment_pdf_height) - .5f) * glm::pi<float>();
+  const float elevation = glm::asin(glm::clamp(glm::mix(glm::sin(elevation_0), glm::sin(elevation_1), row_fraction),
+                                                -1.f, 1.f));
+  const float azimuth = ((float(column) + column_fraction) / float(environment.environment_pdf_width) - .5f) *
+                        2.f * glm::pi<float>();
+  const float cos_elevation = glm::cos(elevation);
+  const glm::vec3 local(glm::cos(azimuth) * cos_elevation, glm::sin(elevation),
+                        glm::sin(azimuth) * cos_elevation);
+  const float c = glm::cos(environment.environment_rotation);
+  const float s = glm::sin(environment.environment_rotation);
+  return glm::vec3(c * local.x + s * local.z, local.y, -s * local.x + c * local.z);
+}
+
 static __forceinline__ __device__ glm::vec3 EstimateDirectSun(PerRayData<glm::vec3> &per_ray_data,
                                                               const glm::vec3 &ray_origin, const glm::vec3 &normal,
                                                               uint32_t u0, uint32_t u1, glm::vec3 &sun_direction) {
@@ -96,6 +166,8 @@ static __forceinline__ __device__ glm::vec3 EstimateDirectSun(PerRayData<glm::ve
 extern "C" __global__ void __raygen__IE() {
   unsigned ix = optixGetLaunchIndex().x;
   const auto numPointSamples = illuminationEstimationLaunchParams.ray_tracer_properties.ray_properties.samples;
+  const auto numDirectionSamples =
+      illuminationEstimationLaunchParams.ray_tracer_properties.ray_properties.hemisphere_samples;
   auto &probe = illuminationEstimationLaunchParams.light_probes[ix];
   const auto &a = probe.v_0;
   const auto &b = probe.v_1;
@@ -114,33 +186,65 @@ extern "C" __global__ void __raygen__IE() {
   PackRayDataPointer(&perRayData, u0, u1);
   int sampleSize = 0;
   const float pdf = 1.0f / (2.0f * glm::pi<float>());
+  const auto &environment = illuminationEstimationLaunchParams.ray_tracer_properties.environment;
+  const bool importance_sampling =
+      illuminationEstimationLaunchParams.ray_tracer_properties.ray_properties.hdr_importance_sampling &&
+      environment.use_environmental_map &&
+      environment.environment_pdf && environment.environment_pdf_width > 0 && environment.environment_pdf_height > 0;
 
   for (int face = 0; face < 2; ++face) {
     if (!(face == 0 ? frontFace : backFace))
       continue;
     for (int sampleID = 0; sampleID < numPointSamples; sampleID++) {
-      perRayData.energy = glm::vec3(0.0f);
-      perRayData.hit_count = 0;
-      perRayData.diffuse_indirect_path = true;
-      glm::vec3 rayDir, rayOrigin;
       glm::vec3 position, normal;
       SampleTriangleSurface(a, b, c, perRayData.random, face == 0 ? 1.f : -1.f, position, normal);
-      rayDir = RandomSampleHemisphere(perRayData.random, normal);
-      rayOrigin = position + normal * pushDistance;
-      float3 rayOriginInternal = make_float3(rayOrigin.x, rayOrigin.y, rayOrigin.z);
-      float3 rayDirection = make_float3(rayDir.x, rayDir.y, rayDir.z);
-      optixTrace(illuminationEstimationLaunchParams.traversable, rayOriginInternal, rayDirection,
-                 1e-3f,  // tmin
-                 1e20f,  // tmax
-                 0.0f,   // rayTime
-                 static_cast<OptixVisibilityMask>(255),
-                 OPTIX_RAY_FLAG_NONE,                      // OPTIX_RAY_FLAG_NONE,
-                 static_cast<int>(RayType::Radiance),      // SBT offset
-                 static_cast<int>(RayType::RayTypeCount),  // SBT stride
-                 static_cast<int>(RayType::Radiance),      // missSBTIndex
-                 u0, u1);
-      auto energy = perRayData.energy * glm::abs(glm::dot(normal, rayDir)) / pdf;
-      pointDirection += rayDir * glm::length(energy);
+      const auto rayOrigin = position + normal * pushDistance;
+      const auto rayOriginInternal = make_float3(rayOrigin.x, rayOrigin.y, rayOrigin.z);
+      auto energy = glm::vec3(0.f);
+      auto direction = glm::vec3(0.f);
+      Random continuation_random;
+      for (int directionID = 0; directionID < numDirectionSamples; ++directionID) {
+        if (directionID == 1) {
+          // Additional rays must not change the original sun, position, or first-path RNG sequence.
+          continuation_random = perRayData.random;
+          perRayData.random.Init(ix, illuminationEstimationLaunchParams.seed ^
+                                       (0x9e3779b9u * (1u + sampleID + face * numPointSamples)));
+        }
+        perRayData.energy = glm::vec3(0.f);
+        perRayData.hit_count = 0;
+        perRayData.diffuse_indirect_path = true;
+        glm::vec3 rayDir;
+        float sample_pdf = pdf;
+        if (importance_sampling) {
+          // The hemisphere half keeps non-environment/indirect paths supported; the HDR half may land below the face.
+          if (perRayData.random() < .5f) {
+            rayDir = RandomSampleHemisphere(perRayData.random, normal);
+          } else {
+            rayDir = SampleEnvironment(perRayData.random, environment);
+          }
+          sample_pdf = .5f * (glm::dot(normal, rayDir) >= 0.f ? pdf : 0.f) + .5f * EnvironmentPdf(environment, rayDir);
+        } else {
+          rayDir = RandomSampleHemisphere(perRayData.random, normal);
+        }
+        const auto rayDirection = make_float3(rayDir.x, rayDir.y, rayDir.z);
+        optixTrace(illuminationEstimationLaunchParams.traversable, rayOriginInternal, rayDirection,
+                   1e-3f, 1e20f, 0.0f, static_cast<OptixVisibilityMask>(255), OPTIX_RAY_FLAG_NONE,
+                   static_cast<int>(RayType::Radiance), static_cast<int>(RayType::RayTypeCount),
+                   static_cast<int>(RayType::Radiance), u0, u1);
+        const auto contribution = importance_sampling
+                                      ? (sample_pdf > 0.f
+                                             ? perRayData.energy * glm::max(glm::dot(normal, rayDir), 0.f) / sample_pdf
+                                             : glm::vec3(0.f))
+                                      : perRayData.energy * glm::abs(glm::dot(normal, rayDir)) / pdf;
+        energy += contribution;
+        direction += rayDir * glm::length(contribution);
+      }
+      if (numDirectionSamples > 1) {
+        perRayData.random = continuation_random;
+        energy /= float(numDirectionSamples);
+        direction /= float(numDirectionSamples);
+      }
+      pointDirection += direction;
       glm::vec3 sun_direction;
       const auto direct_sun = EstimateDirectSun(perRayData, rayOrigin, normal, u0, u1, sun_direction);
       direct_energy += direct_sun;

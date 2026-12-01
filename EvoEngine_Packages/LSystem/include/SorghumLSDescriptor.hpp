@@ -90,6 +90,7 @@ class SorghumLSDescriptor : public evo_engine::IAsset, public ILSystemExplorable
 
   // ===== Reproductive panicle =====
   bool enable_panicle = true;
+  float panicle_probability = 1.0f;  ///< Per-plant probability, conditional on enable_panicle.
   evo_engine::SingleDistribution<float> panicle_initiation_gdd{1.0f};
   evo_engine::SingleDistribution<float> panicle_maturity_gdd{260.0f};
   /// Unbranched exserted segment between the flag-leaf sheath and the rachis.

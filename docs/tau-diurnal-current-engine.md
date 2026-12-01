@@ -164,7 +164,7 @@ Outputs:
 
 - `tau.csv`: full-precision top/bottom means, bottom coefficient of variation and
   `tau = mean(bottom probes) / mean(top probes)` for each genotype and time.
-- `probes.csv`: all 7,500 scalar readings and positions, including middle bars.
+- `probes.csv`: all per-probe readings and positions, including middle bars (7,500 rows for the 25-time July day). New runs also retain raw RGB as `energy_r`, `energy_g`, `energy_b`, alongside `scalar`.
 - `plants.json`: actual plant names, positions, genotype, seeds and generation checks.
   Includes pending publication counts and generated/rendered triangle counts.
 - `run.json`: binding hash/path, input hashes, settings, checked sensor geometry,
@@ -770,3 +770,572 @@ The overlay and independent plots were visually inspected; the plotting margin
 was increased to preserve the last time tick, without changing measurements.
 Completion is reported in this chat; heartbeat 7 is removed after reporting
 preparation to prevent duplicate notifications.
+
+## Optional per-plant panicle probability
+
+A `.sorghumls` descriptor can select panicles independently for each generated plant:
+
+```yaml
+enable_panicle: true
+panicle_probability: 0.5
+```
+
+`panicle_probability` is a scalar from 0 to 1. It defaults to 1 when omitted,
+so existing descriptors retain their behavior. `enable_panicle: false` always
+suppresses panicles; a probability of 0 also suppresses them. A probability of
+0.5 produces approximately half with panicles across seeds, not an exact quota
+within a field. The editor exposes this under Panicle Probability.
+
+The decision is made once during descriptor sampling, using a private seeded
+random stream without advancing the existing trait/growth RNG. The same plant
+seed and descriptor reproduce the decision. Selected plants still follow the
+normal panicle development rules. Set the probability separately in the BTx623
+and Pawaga descriptors if different probabilities are desired. Existing July
+(no panicles) and September (all panicles enabled) experiment inputs and archived
+results are unchanged; no lighting experiment is rerun by this feature.
+
+Validation (2026-11-08): 35 focused sorghum/LS-system tests passed, including
+probability endpoints, disabled override, legacy file loading, RNG preservation,
+and mature panicle topology. At probability 0.5, 501 of 1,024 plant seeds selected
+panicles. Tests ran from
+`out/build/vs2026-x64/EvoEngine_Tests/RelWithDebInfo/EvoEngine_Tests.exe`.
+The affected packages, both Python modules and all three applications built
+successfully; the build used process-local `_CL_='/Z7 /Y-'` to avoid the local
+MSVC shared-PDB issue without changing project compiler settings.
+
+Installation succeeded with
+`cmake --install out/build/vs2026-x64 --config RelWithDebInfo`.
+The three application binaries and affected installed packages match the build
+artifacts, and both installed Python modules import successfully. Build, test,
+install and import logs are retained under `out/panicle_probability/`.
+
+
+## Raw RGB probe export
+
+New runs of `Scripts/run_tau_diurnal.py` append `energy_r`, `energy_g`, and
+`energy_b` to `probes.csv`, after the existing `scalar` column. These are the
+unaltered `record.energy.x/y/z` values returned by the engine, before RGB
+brightness weighting. No normalization, clamping, display transform or physical
+unit conversion is applied during export. `scalar`, `tau.csv` and the existing
+ratio calculation remain unchanged.
+
+Archived CSVs retain their original scalar-only schema; RGB cannot be recovered
+from those files. No historical measurement is rerun or overwritten. Ensemble
+readers accept both schemas, and full-day baseline checks compare every column
+present in the reference file so additional RGB columns do not invalidate an
+otherwise identical legacy result.
+
+Validation: 17 tau Python tests passed, including legacy/new probe-schema
+compatibility. A synthetic-backend check exercised the actual daily CSV writer
+for 600 probe rows: raw RGB round-tripped exactly and all prior fields and
+`tau.csv` matched the previous writer. No illumination experiment was run.
+The local application install command
+`cmake --install out/build/vs2026-x64 --config RelWithDebInfo` succeeded.
+
+
+## PARBAR API returns raw energy
+
+`ParbarProbeRecord.scalar` and the C++ `IlluminationScalar` conversion are removed.
+The measurement API still returns each probe's identifiers, position, normal and
+RGB `energy`; no brightness or photon-response weighting is applied by the API.
+
+`Scripts/tau_probe_processing.py` contains `legacy_illumination_scalar(energy)`,
+used by the daily runner and the sampling/variance diagnostic writers. It keeps
+the previous luminance weights and float32 operation order so old scalar/tau
+comparisons remain valid. This helper is a plotting/data-processing convention,
+not physical PAR calibration. CSVs retain `scalar` alongside unmodified
+`energy_r`, `energy_g`, `energy_b`. Pipeline manifests record the processing
+source hash; full-day experiment preparation also snapshots this helper.
+
+Existing scripts that read `record.scalar` must instead compute their chosen
+derived quantity from `record.energy`. CSV analysis of the retained `scalar`
+column needs no change. Historical outputs and private runtime snapshots are
+left intact.
+
+Validation: 18 tau Python tests passed. Before/after smoke measurements with the
+installed binding returned the same 300 probe RGB values and metadata exactly;
+only the old binding exposed `scalar`. The Python helper reproduced all 300 old
+scalar values exactly, and panel means, CVs and tau were unchanged. Executing
+the three actual CSV writer blocks on the new raw records verified 300 rows per
+writer, with exact RGB and scalar round trips. Evidence: `out/parbar_raw_api/`.
+
+Built `PyDigitalAgriculture` in RelWithDebInfo, then installed successfully with
+`cmake --install out/build/vs2026-x64 --config RelWithDebInfo`. Runtime checks used
+`C:/Users/sdjkl/miniconda3/envs/evoengine/python.exe` loading
+`D:/Sorghum-Vulkan/out/install/vs2026-x64/python/PyDigitalAgriculture.cp312-win_amd64.pyd`.
+This was a single-setup API smoke check (8 samples, 1 bounce), not a full field
+experiment. The ray tracer and archived measurements were not changed.
+
+## Raw RGB baseline: July 50% panicles / September all panicles (2026-11-08)
+
+The user designated `out/tau_current/panicle50_rgb_campaign_20261108` as the new
+baseline for later BRDF, HDR-sky and sampling ablations. Both dates are freshly
+measured to retain per-probe RGB energy. July 26 uses the unchanged base BTX and
+Pawaga descriptors with only `panicle_probability: 0.5` prepended. September 21
+retains the all-panicle descriptor bytes unchanged (default probability 1.0).
+The probability is per plant; each stand need not have exactly half with panicles.
+All other trait distributions, orientation rules, scene, ground, PARbars, time
+grids and light settings remain as in the current pipeline.
+
+Each date starts at seed 7101 and permits at most 1000 seeds, independently
+using the existing 30-minimum / 10-seed checkpoints / tau 0.01 / three-consecutive
+passes rule on the 2.5%, median and 97.5% quantiles. This is not a fixed 270-seed
+experiment. Measurement remains 128 samples, four bounces and 300 probes per
+time (25 July times; 27 September times). `probes.csv` retains energy_r/g/b plus
+Python-derived legacy scalar; the scalar is not a calibrated PPFD value.
+
+The campaign has frozen copies of the scripts, installed runtime and two private
+projects, with hashes in `configuration.json`; `source_worktree.patch` records
+tracked changes relative to the recorded Git revision. Two ensembles run in
+parallel under `run_campaign.py`. On completion `validate_and_plot.py` checks
+all RGB rows and input hashes and generates separate min-max figures using the
+existing valid-time intersection and clean title/legend/axis formatting.
+Progress is in `campaign.json` and the per-condition `ensemble.json` files.
+Historical runs are not modified or reused.
+
+For a quick field comparison, use the same 30 field seeds (7101 through 7130 inclusive)
+for each setting on each date. Compare each seed at all valid times for July 26 and
+September 21 with its saved baseline readings. Use a fixed count of 30 for the pilot.
+
+Future ablations should match the completed baseline seed cohorts, per-seed
+plants, time grid and processing, changing one factor at a time. More spatial or
+directional samples are assessed for convergence and cost; material/sky changes
+are assessed through per-layer readings and field agreement. Those additional
+experiments are not part of this baseline run.
+
+Installation completed successfully with
+`cmake --install out/build/vs2026-x64 --config RelWithDebInfo`; log: campaign
+`install.log`. Execution uses `C:/Users/sdjkl/miniconda3/envs/evoengine/python.exe`
+and the frozen binding at
+`D:/Sorghum-Vulkan/out/tau_current/panicle50_rgb_campaign_20261108/frozen/out/install/vs2026-x64/python/PyDigitalAgriculture.cp312-win_amd64.pyd`.
+
+First-day verification passed for seed 7101: July 7,500 raw RGB rows and
+September 8,100, all finite with exact legacy scalar derivation. All 204 July
+plant states exactly match either their archived all-panicle or no-panicle
+counterparts: 40/96 BTX and 55/108 Pawaga have panicle geometry (95/204 total).
+September tau matches the prior same-seed complete day exactly (maximum error
+0). Evidence: `first_day_validation.json`.
+
+
+Completed and verified on 2026-11-09. Both dates independently stopped at 270
+seeds (7101-7370), after checkpoints 250, 260 and 270 all passed. This count was
+not predetermined. The maximum changes at those checkpoints were:
+
+| Condition | n=250 | n=260 | n=270 |
+| --- | ---: | ---: | ---: |
+| July, 50% panicle probability | 0.006506 | 0.007247 | 0.006459 |
+| September, all panicles | 0.007793 | 0.007942 | 0.008167 |
+
+All 540 full-day runs and 4,212,000 raw probe RGB records passed verification:
+2,025,000 July rows and 2,187,000 September rows, with exact float32-derived
+legacy scalar values. Frozen input and runtime hashes remained unchanged.
+The paired seed/genotype/time tables contain 28,080 tau values. Final plots
+retain all 25/27 simulation times and 722/782 valid field minutes respectively,
+using the prior intersection rule and full min-max bands. The stopping rule
+checks quantiles, not convergence of min-max extrema or confidence intervals.
+
+Final PNG/PDF/SVG files are `final_results/july26_panicle50.*` and
+`final_results/september21_panicle100.*`; both PNGs were visually inspected.
+Raw records remain in each condition
+`runs/<date>/s<seed>/probes.csv`, including cultivar, top/middle/bottom level,
+probe column/position, energy_r/g/b and derived scalar. Per-seed plants, tau
+and run manifests are retained alongside them. `validation.json`,
+`completion_review.json` and `final_results/selection.json` record the checks.
+Total wall time including analysis was 17,684.587 s (4 h 54 min 45 s).
+
+Across all 14,580 September seed/genotype/time values, the maximum absolute tau
+difference from the archived all-panicle campaign was 0. Future ablations
+should use these completed baseline cohorts and frozen settings. No additional
+ablation has been launched. Completion monitoring was removed after delivery.
+
+
+Comparison with prior final results (2026-11-09): `previous_comparison/` contains
+a July overlay, `summary.csv`, `per_time_changes.csv` and analysis provenance.
+Identical field data and 270-seed/time grids were checked. Across the 25 July
+times, mean median tau changed from 0.258619 to 0.256487 for BTx623 (-0.82%)
+and 0.263131 to 0.259421 for Pawaga (-1.41%). Mean pointwise min-max width
+changed from 0.385999 to 0.381984 (-1.04%) and 0.385969 to 0.379515 (-1.67%).
+Widths narrowed at 17/25 and 16/25 times respectively, not at every time.
+Median-vs-field MAE at the 25 exactly coincident times changed from 0.040813
+to 0.039491 and 0.043135 to 0.041141; range coverage was 20/25 to 20/25 and
+24/25 to 25/25. These are descriptive matched-time results, not all-minute
+coverage estimates or significance claims. September summaries are identical
+to the prior all-panicle results.
+
+## Hemisphere direction-count ablation (2026-11-09)
+
+Material Passport: VERIFIED. Implementation, baseline controls, all primary
+measurements, raw RGB processing and final plots validated. Descriptive
+fixed-canopy numerical sampling evidence; no field-accuracy claim.
+
+The user authorized a fixed-canopy numerical sampling test before a larger
+270-stand comparison. Use the completed RGB baseline inputs: July per-plant
+50% panicle probability and September 100%, field seed 7101 on both dates,
+unchanged descriptors/layout/PARbars/sun/mesh/materials, 128 outer samples and
+four bounces. Test M = 1, 4, 16, 64, 256, 1024 hemisphere directions per outer
+sample. Select ten approximately equally spaced valid solar rows per date,
+including both endpoints. Use the same ten ray seeds 1001-1010 for every
+condition. This gives 1,200 primary measurements, with 300 raw RGB probes each.
+The direct-sun ray remains one per outer sample.
+
+`Scripts/diagnose_tau_hemisphere.py` prepares isolated projects/runtime/scripts,
+checks frozen-input hashes and regenerated plant states, and first verifies
+M=1 against archived RGB at all twenty selected times. Default/explicit M=1
+and invalid counts are also checked. A short six-count timing sweep per date
+precedes the full run. Workers run sequentially to avoid GPU contention in
+wall-time comparisons. Within each time and repeat, M order rotates to reduce
+confounding by warmup/order. Each worker has a four-hour hard timeout.
+
+`Scripts/analyze_tau_hemisphere.py` verifies all probe records, recomputes the
+Python scalar/bar means/tau, and reports per-time repeat SD/range, per-bar RGB
+statistics, and median call duration. M=1024 is a high-sampling reference, not
+ground truth. Bands represent ten measurement seeds on a fixed canopy, not
+the 270-canopy ensemble or a confidence interval. No real-field accuracy
+improvement is inferred solely from reduced numerical noise.
+
+Validation passed: 21 Python tau tests and three actual CUDA/OptiX tests. The
+GPU tests cover point/triangle constant-radiance normalization, unchanged
+direct-sun energy across M, and invalid-count rejection. The test executable
+was `D:/Sorghum-Vulkan/out/build/vs2026-x64/EvoEngine_App/RelWithDebInfo/EvoEngine_IlluminationTests.exe`.
+Affected services/packages/bindings and editor/launcher/agriculture applications
+were rebuilt. `cmake --install out/build/vs2026-x64 --config RelWithDebInfo`
+succeeded. Build/install/test logs and matching installed-binary hashes are in
+`out/hemisphere_sampling`.
+
+Experiment directory: `out/tau_current/hemisphere_sampling_quick_20261109`.
+Both frozen stands match archived plant states. All twenty selected-time M=1
+controls match archived per-probe RGB exactly (maximum error 0), and implicit
+and explicit M=1 match. July selected times are 08:15, 09:00, 09:30, 10:15,
+11:00, 11:30, 12:15, 13:00, 13:30, 14:15 MST; September times are 09:00,
+09:45, 10:30, 11:15, 12:00, 12:30, 13:15, 14:00, 14:45, 15:30 MST.
+The primary experiment finished successfully in 14,299.97 seconds
+(3 h 58 min 20 s), including sequential initialization and shutdown.
+Each date completed all 600 planned calls without changing the frozen inputs.
+
+Commands (from the repository root, using
+`C:/Users/sdjkl/miniconda3/envs/evoengine/python.exe` as `python`):
+
+```powershell
+python Scripts/diagnose_tau_hemisphere.py prepare --output out/tau_current/hemisphere_sampling_quick_20261109
+python Scripts/diagnose_tau_hemisphere.py checks --output out/tau_current/hemisphere_sampling_quick_20261109
+python out/tau_current/hemisphere_sampling_quick_20261109/Scripts/diagnose_tau_hemisphere.py run --output out/tau_current/hemisphere_sampling_quick_20261109
+# After experiment.json reports complete:
+python Scripts/analyze_tau_hemisphere.py --output out/tau_current/hemisphere_sampling_quick_20261109
+```
+
+Do not restart an existing run or modify its frozen inputs. Raw per-probe RGB,
+derived scalar, per-call bar readings and duration are saved under
+`runs/<condition>/`. All 360,000 probe rows are finite; the Python scalar
+reproduces the saved values and recomputed bar ratios agree within 1e-12.
+The 20 baseline RGB controls remain exact. Analysis output is in `analysis/`,
+with `validation.json`, `analysis_provenance.json`, `sampling_summary.csv`,
+`tau_time_summary.csv`, `bar_readings.csv`, `bar_time_summary.csv`, and
+`bar_rgb_comparison.csv`. Both PNG/PDF figures were visually checked.
+No measurement reruns or frozen-input edits were needed during analysis.
+
+
+Observed results (the SD metric is the RMS of the within-time SDs across
+10 ray seeds, over the ten selected times; it excludes diurnal variation):
+
+| Date / genotype | SD at M=1 | SD at M=64 | SD at M=1024 | SD reduction, M=1 to 64 | Mean tau, M=1 to 1024 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| July / BTx623 | 0.004727 | 0.000885 | 0.000657 | 81.27% | 0.301878 to 0.301815 |
+| July / Pawaga | 0.004079 | 0.000610 | 0.000388 | 85.04% | 0.194811 to 0.194753 |
+| September / BTx623 | 0.005238 | 0.000762 | 0.000561 | 85.45% | 0.315919 to 0.316278 |
+| September / Pawaga | 0.003640 | 0.000741 | 0.000508 | 79.64% | 0.185194 to 0.184607 |
+
+The maximum absolute change in a time-specific mean tau between M=1 and
+M=1024 is 0.002493, across all four date/genotype groups. Their overall
+mean curves almost overlap. Increasing M reduces repeat variability in
+all four groups, with diminishing returns: from M=256 to 1024, the SD
+metric falls by only 0.70%, 8.54%, 4.67%, and 8.14%, respectively.
+
+Median measurement durations (one call includes all 300 probes):
+
+| M | July seconds | September seconds |
+| ---: | ---: | ---: |
+| 1 | 0.0686 | 0.0726 |
+| 4 | 0.2231 | 0.2326 |
+| 16 | 0.8330 | 0.8649 |
+| 64 | 3.2649 | 3.3906 |
+| 256 | 12.9684 | 13.4947 |
+| 1024 | 51.7876 | 53.8232 |
+
+At each date/genotype/layer, the ten-time mean of every raw RGB channel
+changes by less than 0.40% from M=1 to M=1024. This averages times and must
+not be interpreted as a per-time bound: the largest individual time/channel
+relative change is 2.31%. Raw RGB repeat SD reductions range from 81.34%
+to 92.30% at bottom bars, 88.77% to 94.26% at middle bars, and 94.12% to
+96.90% at top bars. Detailed date/genotype/layer/channel changes are in
+`bar_rgb_comparison.csv`; no spectral or physical-unit conversion is implied.
+
+M=16 or M=64 are useful candidates when lower numerical noise is needed;
+this experiment does not establish an optimal choice at equal ray count
+or equal wall time. Increasing M increases the total tracing budget. It
+does not eliminate between-canopy uncertainty, change plant geometry,
+or show that the real-field discrepancy has improved. The small remaining
+variation at high M is not isolated by this experiment. No default count
+was changed from M=1.
+
+Interpretation audit: date/genotype/time strata are retained (Simpson);
+bar readings do not identify individual-plant effects (ecological);
+field seed and time selection preceded results (Berkson and regression
+to the mean); no outcome-dependent filtering was used (collider);
+base-rate classification is not applicable; all 1,200 planned calls are
+retained (survivorship); all six M values are reported without significance
+selection (look-elsewhere); settings were frozen before running (forking
+paths); causal claims are restricted to numerical sampling under this
+fixed setup, not field realism; the intervention precedes the output
+(reverse causality). Ten ray seeds and one canopy per date limit the
+precision and generalizability of these descriptive estimates.
+
+
+## Middle-bar processing and rig geometry audit (2026-11-21)
+
+Material Passport: ANALYZED from existing measurements; processing checks passed.
+No illumination simulation, engine change, scene edit or new plant generation.
+The user confirmed the main ratio is middle/top, retaining the transmittance
+convention. Output: `out/tau_current/middle_bar_processing_20261121`.
+
+`Scripts/analyze_tau_middle.py` reuses all 270 seeds per date in the current
+RGB baseline (July 50% panicle probability, September 100%). It reads 540 days
+and 4,212,000 saved probe rows, averages the 50 scalar probes on each bar, then
+computes middle/top. Its 28,080 seed/date/genotype/time records reproduce the
+archived bottom/top ratios to 1e-12. Existing raw probes and frozen projects
+are untouched. All six M conditions from the fixed-canopy direction-count
+ablation are also reprocessed (2,400 genotype/time/M/ray-seed records).
+Both middle/top and its reciprocal are exported, with middle/top as the main
+figure. Extrema and medians are computed on each ratio directly, not by
+inverting quantiles. The 270-seed stopping decision originally used bottom/top;
+no claim of middle/top convergence follows from reusing those seeds.
+
+Real data are re-read from all four calibrated CSVs in `D:/SorghumFieldsData`:
+13,540,750 one-second rows become 225,718 station-minute records using the
+median of each channel independently. Top=AboveCanopy, middle=AtCanopy,
+bottom=BelowCanopy. The collaborator synthesis report, lines 489-491, says
+the delivered B columns already reflect the documented B2/B3 transposition
+(Above carries b2 calibration and At carries b3). No extra swap is applied.
+This remains the supplied calibration, not a new independent recalibration.
+
+The old 7,791-minute screening table (including its August entries) reproduces
+numerically, including the validity mask. Main plots keep the existing valid
+minutes and the real/simulation valid-window intersection, with no smoothing
+or rescaling: July has 361 minutes/genotype and 25 simulation times;
+September has 391 minutes/genotype and 27 simulation times. Additional checks
+require finite positive middle values. No upper cutoff is imposed on middle/top,
+so middle>top is retained for diagnosis rather than silently removed. Existing
+bottom/top quality limits remain unchanged for this controlled comparison.
+
+At the exact native simulation times:
+
+| Date / genotype | Field middle/top min-max over valid minutes | Simulation range covers field | Median-curve MAE at native times |
+| --- | ---: | ---: | ---: |
+| July BTx623 | 0.3052-0.6430 | 25/25 | 0.1474 |
+| July Pawaga | 0.2392-0.4244 | 0/25 | 0.4440 |
+| September BTx623 | 0.4288-0.9286 | 27/27 | 0.1386 |
+| September Pawaga | 0.4628-0.8717 | 25/27 | 0.1128 |
+
+These are min-max ranges across plant configurations, not confidence intervals.
+Counts above apply only to the exact 25/27 coincident times, not to interpolated
+simulation values or all field minutes. In July, Pawaga's real middle/top is
+below the simulated range at every sampled time. The collaborator explicitly
+excluded the middle channel from calibration because device A read low across
+the season. Real middle-bar mounting heights were not recorded numerically in
+the supplied protocol; the model's fixed 0.8 m is therefore not independently
+validated against those heights. Neither a generator error nor a hardware
+cause is established by this comparison.
+
+Middle>top audit (positive finite middle): among 117,063 daylight station-minutes
+(elevation>0 and top>50), 8,549 have middle>top. After the original full validity
+screen, 346 of 41,944 station-minutes still have middle>top: 326 BTx623 and 20
+Pawaga. Examples retained by that screen include BTx623/Y on June 30,
+13:14-13:50 (peak 2.873 at 13:50; top 756.804, middle 2174.331), and July 9,
+08:41-09:14 (peak 1.853 at 09:09; top 485.322, middle 899.107). Values are
+PPFD in micromol m^-2 s^-1; times are Arizona MST. The dates under current
+comparison (July 26 and September 21, position Y) have zero inverted minutes;
+the original one-second readings also have zero inversions when top>50.
+`field_inversion_minutes.csv`, `field_inversion_episodes.csv`, and
+`field_inversion_daily.csv` retain exact records and separate daylight,
+quality-only, and legacy-valid screens. `target_dates_second_level_check.csv`
+records the independent second-level check.
+
+Geometry was read directly by `Scripts/audit_tau_parbar_geometry.py` from the
+frozen supported scene and referenced mesh vertex/triangle data, with parent
+transforms applied. Current resource scene/meshes and both frozen date scenes
+match. Coordinate convention: +X north, +Z east, +Y up. These are model values,
+not measured hardware dimensions. Heights below are world Y relative to Y=0;
+physical mesh spans and bases are separately exported in `pole_dimensions.csv`.
+
+| Rig | Low pole top | Middle pole top | Top pole top | Low bar sampling height | Middle bar | Top bar |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BTx623 | 0.2944 m | 0.9726 m | 2.4486 m | 0.1476 m | 0.8000 m | 2.3000 m |
+| Pawaga | 0.2878 m | 0.9664 m | 2.5022 m | 0.1103 m | 0.8000 m | 2.3000 m |
+
+Both solar-panel meshes have dimensions 0.43281 x 0.21506 m along their long
+and short in-plane axes, with full mesh thickness 0.03301 m (including modeled
+structure). Their transforms have zero tilt; the area-weighted upward mesh
+face normal differs from vertical by only about 0.0675 degrees from mesh
+irregularity. The face points up, rather than having the south-facing tilt
+specified by the real protocol. Long-axis azimuths are 6.298 degrees east of
+north (BTx623) and 1.298 degrees east of north (Pawaga). Mesh center heights
+are 2.4022 m and 2.4588 m. Panel centers are 0.2247 m and 0.2243 m north of
+the corresponding top-pole axes. Thus north-side placement matches the
+protocol, while the specified slight southward tilt does not. No numerical
+panel size or actual pole heights are given in the supplied field documents.
+The model was inspected only; these transforms have not been changed.
+
+Run with `C:/Users/sdjkl/miniconda3/envs/demeter/python.exe` for data processing
+(pvlib 0.13.0 from the existing `out/tau_fork_repro/plot_dependencies` folder;
+this environment supplies its SciPy dependency), and the existing evoengine
+Python for the geometry audit and tests:
+
+```powershell
+python Scripts/analyze_tau_middle.py --output out/tau_current/middle_bar_processing_20261121
+python Scripts/audit_tau_parbar_geometry.py --output out/tau_current/middle_bar_processing_20261121
+python -m unittest discover -s Scripts/tests -p 'test_tau*.py'
+```
+
+All 23 tau tests pass, including ratio-of-channel-medians, segment boundaries,
+retention of ratios above one, and nonpositive denominators. Source hashes,
+record counts and old-result reproduction are in `validation.json`; geometry
+bounds and hashes are in `geometry.json`. PNGs were visually checked for
+clipped data, title/legend placement and matching axes. No executable targets
+were changed or launched; no application rebuild/install was needed.
+
+Interpretation audit: 11/11 checked. Results remain separated by date, genotype,
+position and screening scope (Simpson); device is confounded with genotype,
+so no individual-plant or genotype-causal inference is made (ecological).
+Existing seeds/windows were reused and all are retained (Berkson, regression
+to the mean, survivorship); inversions are reported before and after screening
+rather than conditioned away (collider). No diagnostic base-rate inference,
+significance selection or multiple-testing claim is made (base rates and
+look-elsewhere). All ratios/conditions are exported, and the processing change
+is recorded (forking paths). Differences do not prove a physical cause or
+reverse causality; real installation heights and channel calibration remain
+unresolved external constraints.
+
+### Paired PARbar pilots (2026-11-21)
+
+The three pilots use July 26 and September 21, field seeds 7101–7130 on each date,
+and all 25 July and 27 September valid solar bins. Each comparison uses the same
+30 archived stands from the RGB baseline. July retains 50% panicle probability
+and September 100%. The illumination runtime is copied from the frozen campaign.
+Each probe uses 128 samples, one hemisphere direction and four bounces.
+
+1. Measure each plant from its planting point to the highest culm or leaf
+   vertex. For each genotype and seed, set the middle sensing face to the local
+   soil elevation plus half the median of these heights. The soil elevation is obtained
+   by intersecting the fitted terrain triangles directly below the bar center.
+   Only the two middle bar meshes move. A read-only binding exposes vegetative
+   bounds. The height worker compares all plant records to the archived stand.
+2. Apply the legacy scalar, equal RGB weights, and normalized 650/550/450 nm
+   weights to archived probe RGB. The latter approximates relative photon
+   counts under the chosen representative wavelengths. Absolute bar readings
+   remain in simulated units.
+3. Sample the baseline rig at 50 (archived), 100 and 200 probes per bar. Each
+   density samples the same physical top face using evenly spaced bin centers.
+
+For every seed, calculate the three bar means before dividing low and middle by
+the top reading. Export paired effects and per-time median and min–max by date
+and genotype. Field agreement uses the baseline valid-minute data, evaluated
+at matched simulation timestamps. Experimental artifacts and the executable
+script snapshots are in `out/tau_current/paired_parbar_pilots_20261121`.
+
+The frozen baseline includes leaf vertices below the plant base. For seed 7101,
+the half-span of the actual vegetative mesh is 0.6053 m for BTx623 and 0.7057 m
+for Pawaga, on both dates. Half the height from the planting point to the
+highest vegetative vertex gives 0.5677 and 0.5537 m. The handoff
+fork has a ground-plane leaf clamp; the current baseline leaf builder has no
+such clamp. The height audit records both definitions for each stand. The
+height worker reads CPU geometry with baseline engine and package DLLs; only
+the readback binding differs. All illumination uses the frozen binding as well.
+
+The primary height results are under `results/middle_above_ground`. The
+earlier full-span run is archived under `results/middle`. The weighting
+and density pilots each use the baseline rig with its 0.80 m middle bar.
+
+
+All three paired pilots passed validation. Each date used the same 30 archived
+plant configurations and 204 plants per configuration. The revised height run
+produced 468,000 raw probe rows and the density run 2,808,000. The weighting
+run reused 468,000 archived rows. Recomputed baseline bar means matched the
+archived values to an absolute tolerance of 1e-12. All 180 baseline input and
+result hashes passed. Independently checked all 120 genotype/date/seed middle
+heights against the plant audit and actual probe coordinates.
+
+The middle face was 0.56251-0.56869 m above local soil for BTx623 and
+0.55369-0.56113 m for Pawaga. Matched seeds gave identical above-ground
+vegetative heights in July and September. Lowering the middle bars reduced
+the mean middle/top ratio by 0.266-0.308 across the four date/genotype groups.
+The table gives the mean absolute error of the stand-median middle/top curve
+against the field reading at the 25 or 27 shared simulation timestamps.
+
+| Date | Genotype | Baseline (0.80 m) | Half above-ground height |
+| --- | --- | ---: | ---: |
+| July 26 | BTx623 | 0.2170 | 0.0777 |
+| July 26 | Pawaga | 0.4616 | 0.1445 |
+| September 21 | BTx623 | 0.1079 | 0.3401 |
+| September 21 | Pawaga | 0.1249 | 0.1998 |
+
+Equal RGB and wavelength-proportional weights reduced low/top MAE in all four
+groups. Both weights improved middle/top MAE in three groups and increased
+it for September BTx623. With 100 or 200 probes/bar, the absolute signed-mean
+shift in either ratio stayed below 0.003 for each date/genotype. The largest
+individual paired difference was 0.0566. These are comparisons against the
+50-probe baseline. The full ranges describe variation among 30 stands.
+
+The twelve plots are indexed in `results/index.html`. Cross-pilot ratio effects
+and field errors are in `results/ratio_comparison.csv`. Per-date, per-seed
+middle heights and probe elevations are in `results/height_check.csv`. Each
+pilot directory in `results` also contains the three raw-scale bar means for
+each setting, seed and valid time in `seed_values.csv`.
+
+
+### PARbar spatial convergence of 2 cm RGB means (2026-11-22)
+
+Compared 50, 100, 200, 400, 800 and 1,600 probes per bar for baseline plant
+seeds 7101–7130, at all 25 July 26 and 27 September 21 valid times. Each new
+measurement used the frozen baseline runtime, 128 samples per probe, four
+bounces and one hemisphere direction. A separate calibration fixed 200 probes,
+field seed 7101 and ten times per date, then ran ten ray seeds per time.
+
+For each fixed stand, time and bar, evaluate the change in the mean R, G and B
+of each physical 2 cm segment, relative to the finer grid's bar mean in that
+channel. A profile passes when all three channels agree in at least 48 of 50
+segments within the date/genotype/height repeatability threshold. Each threshold
+is the empirical 95th percentile of the tolerance required by the 50 paired
+repeat profiles in that calibration group. Require at least 95% of profiles
+to pass in each of the 12 groups against all finer grids, with at least two
+finer grids tested. This last group-level rule is an exploratory operational
+criterion. Within-bin sample SD is recorded as a spatial diagnostic.
+
+The smallest tested density satisfying the rule across all heights was **400
+probes per bar**. The minimum group pass rate across the finer grids was
+99.6%. The smallest tested counts by height were
+200 (top), 400 (middle) and 200 (low).
+Fixed-200 repeatability thresholds for the low bar ranged from
+36.5% to 41.0% of its same-channel mean.
+Absolute 5%, 10% and 20% sensitivity results are reported separately from
+repeatability. These thresholds describe one calibration stand and the specified
+ray budget. The recommendation concerns 2 cm segment means within that budget.
+
+The run directory is `out/tau_current/spatial_probe_convergence_20261121`.
+`count_decision.csv` and `extended_by_group.csv` give comparisons by density
+and condition. `example_bin_rgb_mean_sd.csv` and the mean/SD plots show the
+paired spatial profiles. The raw RGB, actual coordinates, timestamps and ray
+seeds are in the per-day `probes_N.npz`; corresponding `bins_N.npz` store
+sample counts, means and within-bin SD. See `input_verification.json` and
+`validation.json` for reproduction and completeness checks.
+## Paired clear HDR sky samplingThe July 26 and September 21 experiment uses the 30 archived stands per date(seeds 7101–7130), with the archived 50% and 100% panicle settings, respectively.Each stand has 204 plants and six bars with 400 probes each. At every valid timethe uniform and HDR importance samplers share the stand, probes, linear HDR,yaw, gain 1, ray seed and budget of 128 outer samples, one direction and fourbounces. The recorded sun in the HDR supplies direct illumination. Seed 7101also has eight paired ray-seed repeats per time for measuring sampling noise.Raw output includes per-probe RGB and the Python-derived scalar.The frozen table in `out/tau_current/hdr_clear_paired/sky_manifest.csv` usesfour reviewed clear captures for the 52 times. The level horizon establisheselevation and the visible sun sets world azimuth. The 52 OptiX readbacks allplaced the bright center within 0.87° of its predicted direction using thesource elevation. An independent one-metre post test checked the sign andshadow direction. Source elevations span 35.83° to 57.50°. With the preselected2° tolerance, 6 of 25 July and 16 of 27 September times qualify for fieldcomparisons. All 52 times qualify for the paired sampler comparison. The 2025images serve as clear-sky substitutes for 2021, with unknown absoluteradiometric calibration and camera heading.Run `Scripts/run_tau_hdr_pair.py pilot --sky-csv <manifest>`, followed by`run --seeds 7102-7130` and `analyze` using the same output directory.The batch phase is in `controller.json`, finished date/seed pairs have a`complete.json`, and the analyzed experiment has a `results/validation.json`.Field comparisons use middle/top and low/top. All-times and height-matchedsampler statistics are reported separately.On the first July pilot, repeated imports of an unchanged HDR exhausted GPUmemory after 16 time slots. Rebinding the active map now updates its yaw andlighting settings in place while the file, scene and GPU map match. Therepaired July seed 7101 completed all 25 time slots and reproduced every byteof the 76,800 primary and 614,400 diagnostic probe rows saved before theinterruption. The archived data and replay check are under `attempts`.The install command was `cmake --install out/build/vs2026-x64 --config RelWithDebInfo`.GPU tests ran with `D:/Sorghum-Vulkan/out/build/vs2026-x64/EvoEngine_App/RelWithDebInfo/EvoEngine_IlluminationTests.exe`.Field runs use `C:/Users/sdjkl/miniconda3/envs/evoengine/python.exe` and theinstalled module `D:/Sorghum-Vulkan/out/install/vs2026-x64/python/PyDigitalAgriculture.cp312-win_amd64.pyd`.Both dates completed all 30 stands. Validation covered 7,488,000 primary RGBprobe rows and 1,996,800 repeat-measurement rows. The original analysis stoppedon a pandas column-axis name inherited from the bar pivot. The corrected analysiscompared the scheduled and observed sky records and verified the originalanalysis checksum against its archived copy. The field runs did not need a retry.Across all 52 times, the largest absolute group mean difference betweenimportance and uniform sampling was 0.00030 for bottom/top and 0.00121 formiddle/top (four date-by-genotype groups). On stand 7101, eight paired rayseeds gave median timewise reductions in repeat SD of 13–23% for bottom/topand 27–42% for middle/top across the four groups. The matched-field meanabsolute errors of the simulated stand medians were 0.06368 and 0.06369for bottom/top and 0.18182 and 0.18293 for middle/top (uniform and importancerespectively, 44 values per ratio). All six matched July Pawaga middle/topfield values fell below the simulated stand range in both modes.The plots and per-time comparisons are in `out/tau_current/hdr_clear_paired/results`.### Full-catalog clear HDR selection (2026-11-23)For each of the 52 times, the new comparison searches the complete GoPro indexfor a clear source with a visible sun close to the field solar elevation. Of7,759 indexed captures, 1,036 daylight candidates have a RAW file and anestimated cloud fraction at or below 3%. Full-resolution localization and visualchecks retained 342 frames from 19 bursts. The screen records lens contamination,solar obstruction and unstable detections. A robust short-time fit within eachburst reduces drift in the estimated center of the saturated solar image.Selection runs independently for each field time and allows reuse. The schedulecontains 15 photographs from 10 bursts across both dates.The camera-frame contact sheets show the original photographs. The north-upplots apply each scheduled yaw to the measured source and overlay the targetfield position. This rotation matches horizontal direction and preserves sourceelevation. The July schedule reuses G0544409 for 16 slots from 10:30 through14:15 MST. At 12:30 its sun is at 57.58°, while the field target is 76.15°.September's 12:15 source is at 57.49° for a 57.30° target. Field comparisonsretain the 9 July and 22 September slots within 2°. The two samplers sharethe photograph and applied yaw at all 52 times. Source audits, selectiontables and figures are under `out/tau_current/hdr_catalog_paired_20261123`.The old four-image schedule and the new schedule also differ in how theylocate the center of a saturated sun. For example, G0283835's estimatedelevation changed from 35.83° to 38.74°. Five July times and 14 Septembertimes satisfy the 2° tolerance under both schedules. Comparisons of the twoschedules against the same observations can use these 19 common times.Each scheduled frame selects a minimum absolute elevation error across all342 eligible captures. Checks on all 52 HDR lookups and all 52 installed-enginesky readbacks confirmed the scheduled rotation. The JPGs and the converted HDRscontain broad saturated solar regions. `figure_validation.json` retains boththe bright-region centers and the offsets of two slightly brighter nearbyfeatures. The readbacks validate the rendering convention. Absolute radianceand camera heading remain unknown.`Scripts/run_tau_hdr_pair_chunked.py` replays each archived stand in successiveprocesses with at most six distinct skies per process. This limits GPU memoryuse. Each time slot keeps its original ray seed, the two samplers see the sameenvironment, and the saved probes return to time order. Both seed-7101 pilotsmatched the 204 archived plants. They produced 249,600 primary and 1,996,800repeat RGB probe rows across the two dates.The first controller stopped during the September seed 7108 merge after theshared installation changed. The recorded module SHA-256 starts with`5ab9bc135a78`. The replacement starts with `48790a1f1bb7`. Analysis of the37 completed stands is available in `verified_partial`, using all 30 Julystands and the first seven September stands (7101–7107). The partial tablesexclude every chunk of September seed 7108. They validate 4,507,200 primaryprobe rows using the archived sky assignments, plant metadata, paired probegeometry and recorded RGB. These sample sizes apply separately to each date.An isolated copy of the replacement runtime subsequently replayed seed 7101on both dates. Both plant-state hashes, every scheduled HDR hash, and all fourprimary/repeat probe CSV files were identical to the original measurements(2,246,400 rows in total). `runtime_replay_check/comparison.json` recordsthe per-file checksums and checks the private runtime against its snapshot.The replay establishes agreement for that stand on both dates.The November 23 continuation reuses the 37 completed stands and measuresSeptember seeds 7108-7130 with the private runtime. It also repeats Septemberseed 7107 to compare the full probe CSV across the runtime change. Thecombined analysis requires byte-identical overlap, checks stand and skyinputs and records the runtime for each stand in results/source_runs.csv.continuation_status.json tracks the resumed job; the earlier controller.jsonrecords the interrupted run.
+
+The continuation completed at 21:36 EST on November 23, 2026. Both dates
+have all 30 stands. Validation passed for 7,488,000 primary probe rows and
+1,996,800 repeat rows. Both seed-7101 replay days and the September
+seed-7107 boundary check had byte-identical primary readouts. The absolute
+difference between the two sampling modes' median transmittance curves,
+averaged across times, cultivars and both ratios, was 0.00303 in July and
+0.00336 in September. Field comparisons use nine July and 22 September
+times within the two-degree solar elevation tolerance. For either sampler,
+11 of 36 July and 65 of 88 September field ratios fell inside the
+corresponding 30-stand min-max bands. Final figures, tables and the raw
+probe file index are in hdr_catalog_paired_20261123/results.

@@ -14,6 +14,7 @@ import sys
 import time
 
 from run_tau_diurnal import ROOT, DATA, SCENE, GENOTYPES, PROBES, summarize, check_probe_positions
+from tau_probe_processing import legacy_illumination_scalar
 
 OUTPUT = ROOT / 'out/tau_current/july1230_variance_diagnostic'
 ARCHIVE = ROOT / 'out/tau_current/tau_1000_campaign/july_september_no_panicle/runs/2021-07-26'
@@ -99,7 +100,8 @@ def worker(seed, condition, output_root=OUTPUT):
     import PyDigitalAgriculture as evo
     sensor = None
     start = time.monotonic()
-    manifest = dict(status='running', seed=seed, condition=condition, executable=sys.executable, script_sha256=sha(__file__))
+    manifest = dict(status='running', seed=seed, condition=condition, executable=sys.executable, script_sha256=sha(__file__),
+                    processing_sha256=sha(Path(__file__).with_name('tau_probe_processing.py')))
     try:
         assert evo.RunLSystemSorghumProject(config['project'], str(runtime/'Packages'), SCENE)
         assert evo.ConfigureSorghumLsPlantingGrid(GENOTYPES,12,.3,1.,0.,4.) == 204
@@ -123,7 +125,8 @@ def worker(seed, condition, output_root=OUTPUT):
                 [f'{g}_{k}' for g in ('BTX','Pawaga') for k in ('top','bottom','tau','bottom_cv')])
             writer.writeheader()
             pw = csv.writer(pf)
-            pw.writerow(['seed','condition','samples','ray_seed','genotype','level','column','x','y','z','scalar'])
+            pw.writerow(['seed','condition','samples','ray_seed','genotype','level','column','x','y','z','scalar',
+                         'energy_r','energy_g','energy_b'])
             for label, scale in [(condition,config['scales'][condition])]:
                 assert evo.SetSorghumLsGenotypeDescriptors(config['descriptors'][label],False,seed) == 204
                 assert evo.GrowSorghumLsPlantsToAdulthood(seed,'',False,True) == 204
@@ -165,7 +168,8 @@ def worker(seed, condition, output_root=OUTPUT):
                     values = summarize(probes)
                     writer.writerow(dict(seed=seed,condition=label,sd_scale=scale,samples=samples,ray_seed=18,**values))
                     pw.writerows([seed,label,samples,18,p.cultivar,p.sensor_bar_level,p.column,
-                                  p.position.x,p.position.y,p.position.z,p.scalar] for p in probes)
+                                  p.position.x,p.position.y,p.position.z,legacy_illumination_scalar(p.energy),
+                                  p.energy.x,p.energy.y,p.energy.z] for p in probes)
                     stream.flush()
                     pf.flush()
                     if samples == 128:

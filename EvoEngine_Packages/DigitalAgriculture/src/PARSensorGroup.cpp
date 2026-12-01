@@ -57,6 +57,8 @@ bool digital_agriculture_package::InspectPARSensorGroup(InspectorContext& contex
   if (ImGui::TreeNode("Estimation")) {
     static RayProperties ray_properties = {8, 1000};
     ray_properties.DrawGui();
+    ImGui::DragInt("Hemisphere directions per sample", &ray_properties.hemisphere_samples, 1, 1, 1024,
+                   "%d", ImGuiSliderFlags_AlwaysClamp);
     if (ImGui::Button("Run!"))
       group.CalculateIllumination(ray_properties, 0, 0.0f);
     ImGui::TreePop();

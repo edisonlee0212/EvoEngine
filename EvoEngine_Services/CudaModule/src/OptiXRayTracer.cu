@@ -1624,6 +1624,10 @@ void OptiXRayTracer::BuildSbt() {
     sbt.geometry = reinterpret_cast<void *>(geometry.geometry_buffer.DevicePointer());
     sbt.material_type = material.material_type;
     sbt.material = reinterpret_cast<void *>(material.material_buffer.DevicePointer());
+    sbt.cutout_material = instance.cutout_material_key
+                              ? reinterpret_cast<const SurfaceMaterial *>(
+                                    materials.at(instance.cutout_material_key).material_buffer.DevicePointer())
+                              : nullptr;
   }
 #pragma endregion
   {

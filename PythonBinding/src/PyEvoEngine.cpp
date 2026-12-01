@@ -259,6 +259,16 @@ bool PyEvoEngine::ConfigureCurrentSceneCudaOutdoorLightingForCapture(
 bool PyEvoEngine::ConfigureCurrentSceneCudaEnvironmentMapForCapture(
     const std::filesystem::path& hdr_path, const float intensity, const float rotation_degrees, const float gamma) {
 #ifdef CUDA_MODULE_SERVICE
+  struct EnvironmentMapCache {
+    std::filesystem::path path;
+    std::filesystem::file_time_type write_time{};
+    uintmax_t size = 0;
+    std::weak_ptr<Scene> scene;
+    std::weak_ptr<RayTracerLayer> layer;
+    std::weak_ptr<EnvironmentalMap> map;
+    std::weak_ptr<EnvironmentalLighting> lighting;
+  };
+  static EnvironmentMapCache cache;
   auto& application = ApplicationContext::Get();
   const auto scene = application.GetActiveScene();
   const auto layer = application.GetLayer<RayTracerLayer>();
@@ -266,14 +276,40 @@ bool PyEvoEngine::ConfigureCurrentSceneCudaEnvironmentMapForCapture(
       !std::isfinite(rotation_degrees) || !std::isfinite(gamma) || gamma <= 0.0f) {
     return false;
   }
-  const auto texture = AssetManager::CreateTemporaryAsset<Texture2D>();
-  if (!texture->Import(std::filesystem::absolute(hdr_path))) return false;
-  const auto map = AssetManager::CreateTemporaryAsset<EnvironmentalMap>();
-  map->ConstructFromTexture2D(texture);
-  if (!map->environment_cubemap.Get<Cubemap>()) return false;
+
+  std::error_code error;
+  const auto path = std::filesystem::weakly_canonical(std::filesystem::absolute(hdr_path), error);
+  if (error) return false;
+  const auto write_time = std::filesystem::last_write_time(path, error);
+  if (error) return false;
+  const auto size = std::filesystem::file_size(path, error);
+  if (error) return false;
+
+  auto map = cache.map.lock();
+  auto lighting = cache.lighting.lock();
+  const auto active_lighting = scene->environmental_lighting.Get<EnvironmentalLighting>();
+  const auto cubemap = map ? map->environment_cubemap.Get<Cubemap>() : nullptr;
+  const auto pdf = map ? map->environment_pdf_texture.Get<Texture2D>() : nullptr;
+  const bool reuse = cache.path == path && cache.write_time == write_time && cache.size == size &&
+                     cache.scene.lock() == scene && cache.layer.lock() == layer && lighting &&
+                     lighting == active_lighting && map &&
+                     lighting->indirect_environment_source.environmental_map.Get<EnvironmentalMap>() == map &&
+                     cubemap && cubemap->GetResolution() > 0 && pdf && pdf->GetResolution().x > 0 &&
+                     pdf->GetResolution().y > 0 && layer->environmental_map_handle == map->GetHandle() &&
+                     layer->environment_cubemap_handle == cubemap->GetHandle() && layer->environmental_map_image &&
+                     layer->environment_properties.use_environmental_map &&
+                     layer->environment_properties.environmental_map != 0;
+  if (!reuse) {
+    const auto texture = AssetManager::CreateTemporaryAsset<Texture2D>();
+    if (!texture->Import(path)) return false;
+    map = AssetManager::CreateTemporaryAsset<EnvironmentalMap>();
+    map->ConstructFromTexture2D(texture);
+    if (!map->environment_cubemap.Get<Cubemap>() || !map->environment_pdf_texture.Get<Texture2D>()) return false;
+    lighting = AssetManager::CreateTemporaryAsset<EnvironmentalLighting>();
+    cache = {path, write_time, size, scene, layer, map, lighting};
+  }
 
   // Keep the source separate from baked reflection probes; the photo already contains the sun.
-  const auto lighting = AssetManager::CreateTemporaryAsset<EnvironmentalLighting>();
   lighting->indirect_environment_source.kind = EnvironmentalLighting::IndirectEnvironmentSourceKind::EnvironmentalMap;
   lighting->indirect_environment_source.environmental_map = map;
   lighting->indirect_environment_source.rotation = glm::radians(rotation_degrees);

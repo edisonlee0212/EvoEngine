@@ -69,6 +69,9 @@ bool TriangleIlluminationEstimator::DrawGui(const std::shared_ptr<EditorLayer>& 
     changed = true;
   if (ImGui::DragInt("Samples", &ray_properties.samples))
     changed = true;
+  if (ImGui::DragInt("Hemisphere directions per sample", &ray_properties.hemisphere_samples, 1, 1, 1024,
+                     "%d", ImGuiSliderFlags_AlwaysClamp))
+    changed = true;
   if (ImGui::DragInt("Bounces", &ray_properties.bounces))
     changed = true;
   if (ImGui::Button("Estimate")) {

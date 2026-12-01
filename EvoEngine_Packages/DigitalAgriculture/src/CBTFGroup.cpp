@@ -53,6 +53,7 @@ void digital_agriculture_package::SerializeCBTFGroup(YAML::Emitter& out, const C
   }
 }
 void digital_agriculture_package::DeserializeCBTFGroup(const YAML::Node& in, CBTFGroup& target) {
+  target.btfs.clear();
   if (auto in_cbt_fs = in["btfs"]) {
     for (const auto& i : in_cbt_fs) {
       AssetRef ref;

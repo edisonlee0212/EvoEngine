@@ -50,13 +50,14 @@ def prepare():
     runtime = OUTPUT/'runtime'
     shutil.copytree(ROOT/'out/install/vs2026-x64/python',runtime)
     shutil.copy2(WORKER,OUTPUT/'worker_used.py')
+    shutil.copy2(ROOT/'Scripts/tau_probe_processing.py',OUTPUT/'tau_probe_processing_used.py')
     shutil.copy2(__file__,OUTPUT/'driver_used.py')
     prior.to_csv(OUTPUT/'baseline_seed_values.csv',index=False)
     descriptors = pilot['descriptors']
     inputs = [p for p in project.parent.rglob('*') if p.is_file()]
     inputs += [p for p in runtime.rglob('*') if p.suffix in ('.pyd','.dll','.ptx')]
     inputs += [p for p in (BASE/'runs'/DATE).rglob('*') if p.suffix in ('.csv','.json')]
-    inputs += [WORKER,Path(__file__),ROOT/'Scripts/fit_tau_parbar_supports.py',
+    inputs += [WORKER,Path(__file__),ROOT/'Scripts/tau_probe_processing.py',ROOT/'Scripts/fit_tau_parbar_supports.py',
                DATA/'sun_positions_20210726.csv',DATA/'measured_bars.json',
                BASE/'ensemble.json',BASE/'simulation_seed_values.csv',
                FINAL/'july26_no_panicles_field_minutes.csv',FINAL/'july26_no_panicles_quantiles.csv',
@@ -98,7 +99,8 @@ def execute(config, condition, seed, controls=False):
     if condition == 'original':
         assert plants == original
         for name in ('tau.csv','probes.csv'):
-            pd.testing.assert_frame_equal(pd.read_csv(root/name),pd.read_csv(old/name),check_exact=True)
+            actual, expected = pd.read_csv(root/name), pd.read_csv(old/name)
+            pd.testing.assert_frame_equal(actual[expected.columns],expected,check_exact=True)
     return root
 
 

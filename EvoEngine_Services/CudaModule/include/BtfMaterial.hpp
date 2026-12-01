@@ -36,7 +36,8 @@ class BtfMaterial : public IAsset {
 
   std::vector<float> vector_color;
 
-  BtfBase btf_base;
+  BtfBase btf_base{};
+  ~BtfMaterial() override;
   bool DrawGui(const std::shared_ptr<EditorLayer>& editor_layer);
   bool ImportFromFolder(const std::filesystem::path& path);
 };

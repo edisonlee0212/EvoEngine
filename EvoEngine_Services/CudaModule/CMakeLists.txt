@@ -64,9 +64,13 @@ add_custom_command(
           ${cloud_shader_modules}/EvoEngine/VolumetricClouds.slang
   VERBATIM)
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
-cuda_compile_and_embed(camera_rendering_ptx ${RAY_TRACER_DIRECTORY}/src/ptx/CameraRendering.cu ${cloud_cuda_header} ${RAY_TRACER_DIRECTORY}/src/ptx/OptixCloud.cuh)
-cuda_compile_and_embed(illumination_estimation_ptx ${RAY_TRACER_DIRECTORY}/src/ptx/IlluminationEstimation.cu ${cloud_cuda_header} ${RAY_TRACER_DIRECTORY}/src/ptx/OptixCloud.cuh)
-cuda_compile_and_embed(point_cloud_scanning_ptx ${RAY_TRACER_DIRECTORY}/src/ptx/PointCloudScanning.cu)
+set(ray_hit_headers ${RAY_TRACER_DIRECTORY}/include/RayTracer/RayFunctions.cuh
+                   ${RAY_TRACER_DIRECTORY}/include/RayTracer/RayDataDefinations.hpp
+                   ${RAY_TRACER_DIRECTORY}/include/MLVQ/CIELab.cuh
+                   ${RAY_TRACER_DIRECTORY}/include/MLVQ/SharedCoordinates.cuh)
+cuda_compile_and_embed(camera_rendering_ptx ${RAY_TRACER_DIRECTORY}/src/ptx/CameraRendering.cu ${cloud_cuda_header} ${RAY_TRACER_DIRECTORY}/src/ptx/OptixCloud.cuh ${ray_hit_headers})
+cuda_compile_and_embed(illumination_estimation_ptx ${RAY_TRACER_DIRECTORY}/src/ptx/IlluminationEstimation.cu ${cloud_cuda_header} ${RAY_TRACER_DIRECTORY}/src/ptx/OptixCloud.cuh ${ray_hit_headers})
+cuda_compile_and_embed(point_cloud_scanning_ptx ${RAY_TRACER_DIRECTORY}/src/ptx/PointCloudScanning.cu ${RAY_TRACER_DIRECTORY}/include/RayTracer/RayDataDefinations.hpp)
 
 add_library(CudaModuleService
 	STATIC

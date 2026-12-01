@@ -280,60 +280,96 @@ void RayTracerLayer::UpdateMeshesStorage(const std::shared_ptr<Scene>& scene,
       rebuild_instances = rebuild_instances || need_instance_update;
     }
   }
-  if (const auto* ray_traced_entities = scene->UnsafeGetPrivateComponentOwnersList<MeshRenderer>();
-      ray_traced_entities && render_mesh_renderer) {
-    for (auto entity : *ray_traced_entities) {
-      if (!scene->IsEntityEnabled(entity))
+  const auto collect_mesh = [&](const Entity entity, const IPrivateComponent& renderer,
+                                const std::shared_ptr<Mesh>& mesh, const Handle material_handle,
+                                const uint64_t cutout_key) {
+    const auto entity_handle = scene->GetEntityHandle(entity);
+    const auto geometry_handle = mesh->GetHandle();
+    auto& instance = instance_storage[MakeRayTracedInstanceKey(entity_handle, renderer.GetHandle())];
+    auto& geometry = geometry_storage[geometry_handle];
+    instance.remove_flag = geometry.remove_flag = false;
+    if (geometry.handle == 0 || geometry.version != mesh->GetVersion()) {
+      geometry.update_flag = true;
+      geometry.renderer_type = RendererType::Default;
+      geometry.triangles = &mesh->UnsafeGetTriangles();
+      geometry.vertices = &mesh->UnsafeGetVertices();
+      geometry.version = mesh->GetVersion();
+      geometry.geometry_type = PrimitiveType::Triangle;
+      geometry.handle = geometry_handle;
+      rebuild_instances = true;
+    }
+    const auto transform = scene->GetDataComponent<GlobalTransform>(entity).value;
+    if (instance.entity_handle != entity_handle || instance.version != renderer.GetVersion() ||
+        instance.geometry_map_key != geometry_handle || instance.global_transform != transform) {
+      instance.entity_handle = entity_handle;
+      instance.private_component_handle = renderer.GetHandle();
+      instance.version = renderer.GetVersion();
+      instance.global_transform = transform;
+      instance.geometry_map_key = geometry_handle;
+      rebuild_instances = true;
+    }
+    if (instance.material_map_key != material_handle || instance.cutout_material_key != cutout_key) {
+      instance.material_map_key = material_handle;
+      instance.cutout_material_key = cutout_key;
+      update_shader_binding_table = true;
+    }
+  };
+  std::unordered_set<uint64_t> overridden_meshes;
+  if (const auto* owners = scene->UnsafeGetPrivateComponentOwnersList<BtfMeshRenderer>();
+      owners && render_btf_mesh_renderer) {
+    for (const auto entity : *owners) {
+      const auto renderer = scene->GetOrSetPrivateComponent<BtfMeshRenderer>(entity).lock();
+      if (!scene->IsEntityEnabled(entity) || !renderer->IsEnabled())
         continue;
-      auto mesh_renderer = scene->GetOrSetPrivateComponent<MeshRenderer>(entity).lock();
-      if (!mesh_renderer->IsEnabled())
+      const auto btf = renderer->btf.Get<BtfMaterial>();
+      const auto mesh = renderer->mesh.Get<Mesh>();
+      if (!btf || !btf->btf_base.has_data || !mesh || mesh->UnsafeGetVertices().empty())
         continue;
-      auto mesh = mesh_renderer->mesh.Get<Mesh>();
-      auto material = mesh_renderer->material.Get<Material>();
-      if (!material || !mesh || mesh->UnsafeGetVertices().empty())
+      auto& material = material_storage[btf->GetHandle()];
+      material.remove_flag = false;
+      if (material.btf_base.get() != &btf->btf_base || material.version != btf->GetVersion()) {
+        material.material_type = MaterialType::CompressedBTF;
+        material.handle = btf->GetHandle();
+        material.version = btf->GetVersion();
+        material.btf_base = std::shared_ptr<const BtfBase>(btf, &btf->btf_base);
+        update_shader_binding_table = true;
+      }
+      uint64_t cutout_key = 0;
+      const IPrivateComponent* geometry_renderer = renderer.get();
+      if (scene->HasPrivateComponent<MeshRenderer>(entity)) {
+        const auto ordinary = scene->GetOrSetPrivateComponent<MeshRenderer>(entity).lock();
+        if (ordinary->mesh.GetAssetHandle() == mesh->GetHandle()) {
+          geometry_renderer = ordinary.get();
+          overridden_meshes.emplace(scene->GetEntityHandle(entity));
+          const auto surface = ordinary->material.Get<Material>();
+          if (surface && !surface->vertex_color_only) {
+            cutout_key = surface->GetHandle();
+            auto& cutout = material_storage[cutout_key];
+            cutout.remove_flag = false;
+            if (CheckMaterial(cutout, surface))
+              update_shader_binding_table = true;
+          }
+        }
+      }
+      collect_mesh(entity, *geometry_renderer, mesh, btf->GetHandle(), cutout_key);
+    }
+  }
+  if (const auto* owners = scene->UnsafeGetPrivateComponentOwnersList<MeshRenderer>(); owners && render_mesh_renderer) {
+    for (const auto entity : *owners) {
+      if (!scene->IsEntityEnabled(entity) || overridden_meshes.count(scene->GetEntityHandle(entity)))
         continue;
-      auto global_transform = scene->GetDataComponent<GlobalTransform>(entity).value;
-      bool need_instance_update = false;
-      bool need_material_update = false;
-
-      auto entity_handle = scene->GetEntityHandle(entity);
-      auto geometry_handle = mesh->GetHandle();
-      auto material_handle = material->GetHandle();
-      auto& ray_traced_instance = instance_storage[MakeRayTracedInstanceKey(entity_handle, mesh_renderer->GetHandle())];
-      auto& ray_traced_geometry = geometry_storage[geometry_handle];
-      auto& ray_traced_material = material_storage[material_handle];
-      ray_traced_instance.remove_flag = false;
-      ray_traced_material.remove_flag = false;
-      ray_traced_geometry.remove_flag = false;
-
-      if (ray_traced_instance.entity_handle != entity_handle ||
-          ray_traced_instance.private_component_handle != mesh_renderer->GetHandle().GetValue() ||
-          ray_traced_instance.version != mesh_renderer->GetVersion() ||
-          global_transform != ray_traced_instance.global_transform) {
-        need_instance_update = true;
-      }
-      if (ray_traced_geometry.handle == 0 || ray_traced_geometry.version != mesh->GetVersion()) {
-        ray_traced_geometry.update_flag = true;
-        need_instance_update = true;
-        ray_traced_geometry.renderer_type = RendererType::Default;
-        ray_traced_geometry.triangles = &mesh->UnsafeGetTriangles();
-        ray_traced_geometry.vertices = &mesh->UnsafeGetVertices();
-        ray_traced_geometry.version = mesh->GetVersion();
-        ray_traced_geometry.geometry_type = PrimitiveType::Triangle;
-        ray_traced_geometry.handle = geometry_handle;
-      }
-      if (CheckMaterial(ray_traced_material, material))
-        need_instance_update = true;
-      if (need_instance_update) {
-        ray_traced_instance.entity_handle = entity_handle;
-        ray_traced_instance.private_component_handle = mesh_renderer->GetHandle().GetValue();
-        ray_traced_instance.version = mesh_renderer->GetVersion();
-        ray_traced_instance.global_transform = global_transform;
-        ray_traced_instance.geometry_map_key = geometry_handle;
-        ray_traced_instance.material_map_key = material_handle;
-      }
-      update_shader_binding_table = update_shader_binding_table || need_material_update;
-      rebuild_instances = rebuild_instances || need_instance_update;
+      const auto renderer = scene->GetOrSetPrivateComponent<MeshRenderer>(entity).lock();
+      if (!renderer->IsEnabled())
+        continue;
+      const auto mesh = renderer->mesh.Get<Mesh>();
+      const auto surface = renderer->material.Get<Material>();
+      if (!surface || !mesh || mesh->UnsafeGetVertices().empty())
+        continue;
+      auto& material = material_storage[surface->GetHandle()];
+      material.remove_flag = false;
+      if (CheckMaterial(material, surface))
+        update_shader_binding_table = true;
+      collect_mesh(entity, *renderer, mesh, surface->GetHandle(), 0);
     }
   }
   if (const auto* ray_traced_entities = scene->UnsafeGetPrivateComponentOwnersList<SkinnedMeshRenderer>();
@@ -498,6 +534,10 @@ bool RayTracerLayer::UpdateScene(const std::shared_ptr<Scene>& scene) {
       environmental_map_handle = requested_environmental_map;
       environment_cubemap_handle = requested_cubemap;
       environment_properties.environmental_map = 0;
+      environment_properties.environment_pdf = nullptr;
+      environment_properties.environment_pdf_width = 0;
+      environment_properties.environment_pdf_height = 0;
+      environment_pdf_buffer.Free();
       environmental_map_image.reset();
       update_shader_binding_table = true;
     }
@@ -508,6 +548,24 @@ bool RayTracerLayer::UpdateScene(const std::shared_ptr<Scene>& scene) {
         environment_properties.environmental_map = imported->texture_object;
       }
       update_shader_binding_table = true;
+    }
+    if (use_env_map && !environment_properties.environment_pdf && env_map) {
+      if (const auto pdf_texture = env_map->environment_pdf_texture.Get<Texture2D>()) {
+        auto pdf = pdf_texture->GetLocalData();
+        const auto resolution = pdf_texture->GetResolution();
+        if (!pdf.empty() && resolution.x > 0 && resolution.y > 0) {
+          environment_pdf_buffer.Upload(pdf);
+          environment_properties.environment_pdf = static_cast<const glm::vec4*>(environment_pdf_buffer.d_ptr);
+          environment_properties.environment_pdf_width = resolution.x;
+          environment_properties.environment_pdf_height = resolution.y;
+        }
+      }
+    }
+    if (!use_env_map && environment_properties.environment_pdf) {
+      environment_properties.environment_pdf = nullptr;
+      environment_properties.environment_pdf_width = 0;
+      environment_properties.environment_pdf_height = 0;
+      environment_pdf_buffer.Free();
     }
     const bool use_imported_env_map = use_env_map && environmental_map_image;
     if (environment_properties.use_environmental_map != use_imported_env_map) {
@@ -550,6 +608,22 @@ bool RayTracerLayer::UpdateScene(const std::shared_ptr<Scene>& scene) {
 }
 
 void RayTracerLayer::RegisterTypes(Application& application) {
+  application.RegisterPrivateComponent<BtfMeshRenderer>("BtfMeshRenderer");
+  application.RegisterAsset<BtfMaterial>("BtfMaterial", {".btf", ".cbtf"});
+  Serialization::RegisterSerializationHandler<BtfMeshRenderer>(SerializeBtfMeshRenderer, DeserializeBtfMeshRenderer, {},
+                                                               "BtfMeshRenderer");
+  Serialization::RegisterSerializationHandler<BtfMaterial>(SerializeBtfMaterial, DeserializeBtfMaterial, {},
+                                                           "BtfMaterial");
+  InspectorRegistry::GetInstance().RegisterInspector<BtfMeshRenderer>(
+      [](InspectorContext& context, BtfMeshRenderer& renderer) {
+        return renderer.DrawGui(context.editor_layer);
+      },
+      {}, "BtfMeshRenderer");
+  InspectorRegistry::GetInstance().RegisterInspector<BtfMaterial>(
+      [](InspectorContext& context, BtfMaterial& material) {
+        return material.DrawGui(context.editor_layer);
+      },
+      {}, "BtfMaterial");
   application.RegisterPrivateComponent<TriangleIlluminationEstimator>("TriangleIlluminationEstimator");
   application.RegisterPrivateComponent<VoxelIlluminationEstimator>("VoxelIlluminationEstimator");
   application.RegisterPrivateComponent<RayTracerCamera>("RayTracerCamera");
@@ -690,6 +764,7 @@ void RayTracerLayer::DrawGui(const std::shared_ptr<EditorLayer>& editor_layer) {
   ImGui::Checkbox("Camera (RT) Window", &show_camera_window);
 
   ImGui::Checkbox("Mesh Renderer", &render_mesh_renderer);
+  ImGui::Checkbox("BTF Mesh Renderer", &render_btf_mesh_renderer);
   ImGui::Checkbox("Strand Renderer", &render_strands_renderer);
   ImGui::Checkbox("Particles", &render_particles);
   ImGui::Checkbox("Skinned Mesh Renderer", &render_skinned_mesh_renderer);
@@ -707,6 +782,7 @@ void RayTracerLayer::DrawGui(const std::shared_ptr<EditorLayer>& editor_layer) {
 }
 
 void RayTracerLayer::OnDestroy() {
+  environment_pdf_buffer.Free();
   environmental_map_image.reset();
   scene_camera.reset();
   CudaModule::Terminate();

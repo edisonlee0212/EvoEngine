@@ -47,6 +47,7 @@ struct SharedCoordinates {
 
   bool hdr_flag;
   bool use_btf_flag;
+  bool skip_hdr_srgb = false;
 #pragma region CUDA
   // the values to be used for interpolation in beta coordinate
   CudaBuffer beta_angles_buffer;

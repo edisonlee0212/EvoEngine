@@ -39,12 +39,14 @@ class RayTracerLayer : public ILayer {
   }
   bool show_scene_info = false;
   bool render_mesh_renderer = true;
+  bool render_btf_mesh_renderer = true;
   bool render_strands_renderer = true;
   bool render_particles = true;
   bool render_skinned_mesh_renderer = false;
   [[nodiscard]] glm::ivec2 GetSceneCameraResolution() const;
   EnvironmentProperties environment_properties;
   std::shared_ptr<CudaImage> environmental_map_image;
+  CudaBuffer environment_pdf_buffer;
   Handle environmental_map_handle = 0;
   Handle environment_cubemap_handle = 0;
 

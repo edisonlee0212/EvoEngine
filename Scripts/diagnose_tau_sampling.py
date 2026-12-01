@@ -13,6 +13,7 @@ import time
 
 from run_tau_diurnal import DATA, PROBES, ROOT, SCENE, GENOTYPES, check_probe_positions, summarize
 from fit_tau_parbar_supports import supported_bar_reference
+from tau_probe_processing import legacy_illumination_scalar
 
 
 def main():
@@ -51,6 +52,7 @@ def main():
                     time_mst='12:30', date='2021-07-26', samples=[128,512,2048], ray_seeds=list(range(1001,1011)),
                     bounces=4, hashes=old['hashes'], baseline_ray_seed=sun_index+1,
                     script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                    processing_sha256=hashlib.sha256(Path(__file__).with_name('tau_probe_processing.py').read_bytes()).hexdigest(),
                     executable=sys.executable, captures=[])
     sensor = None
     start = time.monotonic()
@@ -80,7 +82,8 @@ def main():
             writer = csv.DictWriter(f, fieldnames=columns)
             writer.writeheader()
             pw = csv.writer(pf)
-            pw.writerow(['plant_seed','samples','ray_seed','baseline','genotype','level','column','x','y','z','scalar'])
+            pw.writerow(['plant_seed','samples','ray_seed','baseline','genotype','level','column','x','y','z','scalar',
+                         'energy_r','energy_g','energy_b'])
             settings = [(128,sun_index+1,True)]+[(samples,ray_seed,False) for samples in [128,512,2048] for ray_seed in range(1001,1011)]
             for samples, ray_seed, is_baseline in settings:
                 evo.EstimatePARSensors(sensor,samples,4,.001,ray_seed)
@@ -88,7 +91,8 @@ def main():
                 values = summarize(probes)
                 writer.writerow(dict(plant_seed=args.seed,samples=samples,ray_seed=ray_seed,baseline=is_baseline,**values))
                 pw.writerows([args.seed,samples,ray_seed,is_baseline,p.cultivar,p.sensor_bar_level,p.column,
-                              p.position.x,p.position.y,p.position.z,p.scalar] for p in probes)
+                              p.position.x,p.position.y,p.position.z,legacy_illumination_scalar(p.energy),
+                              p.energy.x,p.energy.y,p.energy.z] for p in probes)
                 f.flush()
                 pf.flush()
                 if is_baseline:

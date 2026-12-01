@@ -65,6 +65,8 @@ void CudaModule::EstimateIlluminationRayTracing(const EnvironmentProperties& env
                                                 std::vector<IlluminationSampler<glm::vec3>>& lightProbes, unsigned seed,
                                                 float pushNormalDistance, const VolumetricCloudSettings& clouds,
                                                 std::vector<glm::vec3>* direct_sun) {
+  if (rayProperties.hemisphere_samples <= 0)
+    throw std::invalid_argument("hemisphere_samples must be positive");
   auto& cudaModule = GetInstance();
 #pragma region Prepare light probes
   size_t size = lightProbes.size();

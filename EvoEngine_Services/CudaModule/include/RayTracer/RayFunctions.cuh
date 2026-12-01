@@ -11,14 +11,40 @@ static __forceinline__ __device__ void AnyHitFunc() {
   const auto &sbtData = *(const SBT *)optixGetSbtDataPointer();
   auto hit_info = sbtData.GetHitInfo(rayDirection);
 #pragma endregion
-  switch (sbtData.material_type) {
-    case MaterialType::Default: {
-      PerRayData<glm::vec3> &perRayData = *GetRayDataPointer<PerRayData<glm::vec3>>();
-      glm::vec4 albedoColor = static_cast<SurfaceMaterial *>(sbtData.material)->GetAlbedo(hit_info.tex_coord);
-      if (albedoColor.w <= perRayData.random())
-        optixIgnoreIntersection();
-    } break;
+  const auto *surface = sbtData.material_type == MaterialType::Default
+                            ? static_cast<const SurfaceMaterial *>(sbtData.material)
+                            : sbtData.cutout_material;
+  if (surface) {
+    auto &prd = *GetRayDataPointer<PerRayData<glm::vec3>>();
+    if (surface->GetAlbedo(hit_info.tex_coord).w <= prd.random())
+      optixIgnoreIntersection();
   }
+}
+
+static __forceinline__ __device__ glm::vec3 VisibleSkydomeSun(const EnvironmentProperties &environment,
+                                                              const HitInfo &hit_info,
+                                                              OptixTraversableHandle traversable,
+                                                              PerRayData<glm::vec3> &perRayData, uint32_t u0,
+                                                              uint32_t u1, glm::vec3 &sun_direction) {
+  if (environment.environmental_lighting_type != EnvironmentalLightingType::Skydome ||
+      environment.sun_intensity <= 0.0f)
+    return glm::vec3(0.0f);
+  const float sun_radius = 0.5f * environment.sun_angular_diameter_radians;
+  const float sample_alpha = 1.0f - glm::sqrt(glm::max(1.0f - glm::cos(sun_radius), 0.0f));
+  sun_direction = RandomSampleHemisphere(perRayData.random, environment.sun_direction, sample_alpha);
+  const float n_dot_l = glm::dot(hit_info.normal, sun_direction);
+  if (n_dot_l <= 0.0f)
+    return glm::vec3(0.0f);
+  perRayData.energy = glm::vec3(0.0f);
+  perRayData.visibility = 0.0f;
+  const auto origin = hit_info.position + hit_info.normal * 1e-3f;
+  optixTrace(traversable, make_float3(origin.x, origin.y, origin.z),
+             make_float3(sun_direction.x, sun_direction.y, sun_direction.z), 0.0f, 1e20f, 0.0f,
+             static_cast<OptixVisibilityMask>(255),
+             OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT | OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT,
+             static_cast<int>(RayType::Radiance), static_cast<int>(RayType::RayTypeCount),
+             static_cast<int>(RayType::Radiance), u0, u1);
+  return perRayData.visibility * environment.sun_color * environment.sun_intensity * n_dot_l;
 }
 
 static __forceinline__ __device__ void ClosestHitFunc(const RayTracerProperties &rayTracerProperties,
@@ -82,28 +108,8 @@ static __forceinline__ __device__ void ClosestHitFunc(const RayTracerProperties 
         energy += perRayData.energy * NdotL * albedoColor;
       }
     } else if (perRayData.hit_count <= rayTracerProperties.ray_properties.bounces) {
-      if (environment.environmental_lighting_type == EnvironmentalLightingType::Skydome &&
-          environment.sun_intensity > 0.0f) {
-        const float sun_radius = 0.5f * environment.sun_angular_diameter_radians;
-        const float sample_alpha = 1.0f - glm::sqrt(glm::max(1.0f - glm::cos(sun_radius), 0.0f));
-        const glm::vec3 sun_direction =
-            RandomSampleHemisphere(perRayData.random, environment.sun_direction, sample_alpha);
-        const float n_dot_l = glm::dot(hit_info.normal, sun_direction);
-        if (n_dot_l > 0.0f) {
-          perRayData.energy = glm::vec3(0.0f);
-          perRayData.visibility = 0.f;
-          optixTrace(optixTraversableHandle,
-                     make_float3(hit_info.position.x + hit_info.normal.x * 1e-3f,
-                                 hit_info.position.y + hit_info.normal.y * 1e-3f,
-                                 hit_info.position.z + hit_info.normal.z * 1e-3f),
-                     make_float3(sun_direction.x, sun_direction.y, sun_direction.z), 0.0f, 1e20f, 0.0f,
-                     static_cast<OptixVisibilityMask>(255),
-                     OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT | OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT,
-                     static_cast<int>(RayType::Radiance), static_cast<int>(RayType::RayTypeCount),
-                     static_cast<int>(RayType::Radiance), u0, u1);
-          energy += perRayData.visibility * environment.sun_color * environment.sun_intensity * n_dot_l * albedoColor;
-        }
-      }
+      glm::vec3 sun_direction;
+      energy += VisibleSkydomeSun(environment, hit_info, optixTraversableHandle, perRayData, u0, u1, sun_direction) * albedoColor;
       bool needSample = false;
       if (hitCount <= 1 && material->material_properties.subsurface_factor > 0.0f &&
           material->material_properties.subsurface_radius.x > 0.0f) {
@@ -173,7 +179,7 @@ static __forceinline__ __device__ void ClosestHitFunc(const RayTracerProperties 
                                      albedoColor * emissionIndirectScale;
 
   } else {
-    glm::vec3 btfColor;
+    glm::vec3 btfColor(0.0f);
     if (perRayData.hit_count <= rayTracerProperties.ray_properties.bounces) {
       energy = glm::vec3(0.0f);
       float f = 1.0f;
@@ -206,6 +212,14 @@ static __forceinline__ __device__ void ClosestHitFunc(const RayTracerProperties 
           energy += perRayData.energy * NdotL * btfColor;
         }
       } else {
+        glm::vec3 sun_direction;
+        const auto sun =
+            VisibleSkydomeSun(environment, hit_info, optixTraversableHandle, perRayData, u0, u1, sun_direction);
+        if (glm::any(glm::greaterThan(sun, glm::vec3(0.0f)))) {
+          static_cast<SurfaceCompressedBtf *>(sbtData.material)
+              ->GetValue(hit_info.tex_coord, rayDirection, sun_direction, hit_info.normal, hit_info.tangent, btfColor);
+          energy += sun * btfColor;
+        }
         glm::vec3 newRayDirection = RandomSampleHemisphere(perRayData.random, reflected, 0.0f);
         static_cast<SurfaceCompressedBtf *>(sbtData.material)
             ->GetValue(hit_info.tex_coord, rayDirection, newRayDirection, hit_info.normal, hit_info.tangent, btfColor);
@@ -219,7 +233,7 @@ static __forceinline__ __device__ void ClosestHitFunc(const RayTracerProperties 
                    1e20f,  // tmax
                    0.0f,   // rayTime
                    static_cast<OptixVisibilityMask>(255),
-                   OPTIX_RAY_FLAG_DISABLE_ANYHIT,            // OPTIX_RAY_FLAG_NONE,
+                   OPTIX_RAY_FLAG_NONE,
                    static_cast<int>(RayType::Radiance),      // SBT offset
                    static_cast<int>(RayType::RayTypeCount),  // SBT stride
                    static_cast<int>(RayType::Radiance),      // missSBTIndex

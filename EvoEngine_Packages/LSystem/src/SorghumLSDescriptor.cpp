@@ -249,7 +249,8 @@ void ClampDescriptorValues(SorghumLSDescriptor& descriptor) {
   ClampSingleDistribution(descriptor.total_phytomer_count, 1.0f, 128.0f, 64.0f);
   ClampSingleDistribution(descriptor.phyllotaxis_angle, 0.0f, 360.0f, 180.0f);
   descriptor.initial_leaf_azimuth_degrees = std::clamp(descriptor.initial_leaf_azimuth_degrees, 0.0f, 360.0f);
-  descriptor.initial_leaf_azimuth_range_degrees = std::clamp(descriptor.initial_leaf_azimuth_range_degrees, 0.0f, 360.0f);
+  descriptor.initial_leaf_azimuth_range_degrees =
+      std::clamp(descriptor.initial_leaf_azimuth_range_degrees, 0.0f, 360.0f);
   ClampSingleDistribution(descriptor.branch_azimuth_offset, -180.0f, 180.0f, 180.0f);
   ClampSingleDistribution(descriptor.main_culm_lean_angle, 0.0f, 30.0f, 20.0f);
 
@@ -304,6 +305,8 @@ void ClampDescriptorValues(SorghumLSDescriptor& descriptor) {
   ClampSingleDistribution(descriptor.flag_leaf_insertion_angle_offset, -90.0f, 90.0f, 45.0f);
   ClampSingleDistribution(descriptor.flag_leaf_bending_scale, 0.0f, 1.5f, 0.7f);
 
+  descriptor.panicle_probability =
+      std::isfinite(descriptor.panicle_probability) ? std::clamp(descriptor.panicle_probability, 0.0f, 1.0f) : 1.0f;
   ClampSingleDistribution(descriptor.panicle_initiation_gdd, 0.0f, 2000.0f, 1000.0f);
   ClampSingleDistribution(descriptor.panicle_maturity_gdd, 1.0f, 3000.0f, 1500.0f);
   ClampSingleDistribution(descriptor.panicle_peduncle_length_m, 0.0f, 1.0f, 0.5f);
@@ -502,6 +505,12 @@ SampledSorghumParams SorghumLSDescriptor::Sample(std::mt19937& rng) const {
   p.flag_leaf_bending_scale = std::clamp(SampleDistribution(flag_leaf_bending_scale, rng), 0.0f, 1.5f);
 
   p.enable_panicle = enable_panicle;
+  if (p.enable_panicle && panicle_probability < 1.0f) {
+    // A private stream keeps the existing trait and growth RNG sequence unchanged.
+    auto panicle_rng = rng;
+    panicle_rng.seed(panicle_rng() ^ 0xB591C731u);
+    p.enable_panicle = SampleUnit01(panicle_rng) < std::max(0.0f, panicle_probability);
+  }
   p.panicle_initiation_gdd = std::max(0.0f, SampleDistribution(panicle_initiation_gdd, rng));
   p.panicle_maturity_gdd = std::max(1.0f, SampleDistribution(panicle_maturity_gdd, rng));
   p.panicle_peduncle_length_m = std::max(0.0f, SampleDistribution(panicle_peduncle_length_m, rng));
@@ -843,9 +852,11 @@ bool SorghumLSDescriptor::DrawEditorControls(const std::shared_ptr<EditorLayer>&
     changed |= total_phytomer_count.Draw("Total Phytomer Count", 0.5f);
     changed |= phyllotaxis_angle.Draw("Phyllotaxis Angle (deg)", 1.0f);
     changed |= ImGui::Checkbox("Random Initial Leaf Azimuth", &randomize_initial_leaf_azimuth);
-    changed |= ImGui::DragFloat("Initial Leaf Azimuth / Arc Start (deg)", &initial_leaf_azimuth_degrees, 1.0f, 0.0f, 360.0f);
+    changed |=
+        ImGui::DragFloat("Initial Leaf Azimuth / Arc Start (deg)", &initial_leaf_azimuth_degrees, 1.0f, 0.0f, 360.0f);
     if (randomize_initial_leaf_azimuth)
-      changed |= ImGui::DragFloat("Initial Leaf Azimuth Range (deg)", &initial_leaf_azimuth_range_degrees, 1.0f, 0.0f, 360.0f);
+      changed |=
+          ImGui::DragFloat("Initial Leaf Azimuth Range (deg)", &initial_leaf_azimuth_range_degrees, 1.0f, 0.0f, 360.0f);
     changed |= branch_azimuth_offset.Draw("Branch Azimuth Offset (deg)", 0.5f);
     changed |= main_culm_lean_angle.Draw("Main Culm Lean (deg)", 0.25f);
     ImGui::TreePop();
@@ -913,6 +924,7 @@ bool SorghumLSDescriptor::DrawEditorControls(const std::shared_ptr<EditorLayer>&
 
   if (ImGui::TreeNodeEx("Panicle")) {
     changed |= ImGui::Checkbox("Enable Panicle", &enable_panicle);
+    changed |= ImGui::SliderFloat("Panicle Probability", &panicle_probability, 0.0f, 1.0f, "%.2f");
     changed |= panicle_initiation_gdd.Draw("Initiation GDD", 1.0f);
     changed |= panicle_maturity_gdd.Draw("Maturity GDD", 5.0f);
     changed |= panicle_peduncle_length_m.Draw("Exserted Peduncle Length (m)", 0.005f);
@@ -1222,6 +1234,7 @@ void l_system_package::SerializeSorghumLSDescriptor(YAML::Emitter& out, const So
   target.flag_leaf_bending_scale.Save("flag_leaf_bending_scale", out);
 
   out << YAML::Key << "enable_panicle" << YAML::Value << target.enable_panicle;
+  out << YAML::Key << "panicle_probability" << YAML::Value << target.panicle_probability;
   target.panicle_initiation_gdd.Save("panicle_initiation_gdd", out);
   target.panicle_maturity_gdd.Save("panicle_maturity_gdd", out);
   target.panicle_peduncle_length_m.Save("panicle_peduncle_length_m", out);
@@ -1584,6 +1597,7 @@ void l_system_package::DeserializeSorghumLSDescriptor(const YAML::Node& in, Sorg
   if (in["enable_panicle"]) {
     enable_panicle = in["enable_panicle"].as<bool>();
   }
+  target.panicle_probability = in["panicle_probability"] ? in["panicle_probability"].as<float>() : 1.0f;
   LoadSingleDistributionWithScalarFallback(in, "panicle_initiation_gdd", panicle_initiation_gdd);
   LoadSingleDistributionWithScalarFallback(in, "panicle_maturity_gdd", panicle_maturity_gdd);
   LoadSingleDistributionWithScalarFallback(in, "panicle_peduncle_length_m", panicle_peduncle_length_m);

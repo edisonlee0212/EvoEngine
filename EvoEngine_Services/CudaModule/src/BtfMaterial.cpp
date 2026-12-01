@@ -417,6 +417,8 @@ void SerializeSharedCoordinates(const SharedCoordinates &shared_coordinates, YAM
   out << YAML::Key << "scale" << YAML::Value << shared_coordinates.scale;
 
   out << YAML::Key << "hdr_flag" << YAML::Value << shared_coordinates.hdr_flag;
+  if (shared_coordinates.skip_hdr_srgb)
+    out << YAML::Key << "skip_hdr_srgb" << YAML::Value << true;
   out << YAML::Key << "use_btf_flag" << YAML::Value << shared_coordinates.use_btf_flag;
 }
 
@@ -479,6 +481,7 @@ void DeserializeSharedCoordinates(SharedCoordinates &target, const YAML::Node &i
 
   if (in["hdr_flag"])
     target.hdr_flag = in["hdr_flag"].as<bool>();
+  target.skip_hdr_srgb = in["skip_hdr_srgb"].as<bool>(false);
   if (in["use_btf_flag"])
     target.use_btf_flag = in["use_btf_flag"].as<bool>();
 }
@@ -660,6 +663,8 @@ void SerializeBtfBase(const BtfBase &target, YAML::Emitter &out) {
 
   out << YAML::Key << "hdr" << YAML::Value << target.hdr;
   out << YAML::Key << "hdr_value" << YAML::Value << target.hdr_value;
+  if (!target.divide_rgb_by_256)
+    out << YAML::Key << "divide_rgb_by_256" << YAML::Value << false;
 
   out << YAML::Key << "tex_coord_multiplier" << YAML::Value << target.tex_coord_multiplier;
   out << YAML::Key << "gamma" << YAML::Value << target.gamma;
@@ -695,6 +700,7 @@ void DeserializeBtfBase(BtfBase &target, const YAML::Node &in) {
     target.hdr = in["hdr"].as<bool>();
   if (in["hdr_value"])
     target.hdr_value = in["hdr_value"].as<float>();
+  target.divide_rgb_by_256 = in["divide_rgb_by_256"].as<bool>(true);
   if (in["tex_coord_multiplier"])
     target.tex_coord_multiplier = in["tex_coord_multiplier"].as<float>();
   if (in["gamma"])
@@ -736,10 +742,14 @@ void DeserializeBtfBase(BtfBase &target, const YAML::Node &in) {
 
 template <typename T>
 void LoadBinaryList(const std::string &name, const YAML::Node &in, std::vector<T> &target) {
+  target.clear();
   if (in[name]) {
     const auto &data = in[name].as<YAML::Binary>();
+    if (data.size() % sizeof(T) != 0)
+      throw std::runtime_error("Invalid BTF binary table length: " + name);
     target.resize(data.size() / sizeof(T));
-    std::memcpy(target.data(), data.data(), data.size());
+    if (!target.empty())
+      std::memcpy(target.data(), data.data(), data.size());
   }
 }
 
@@ -812,6 +822,47 @@ void evo_engine::DeserializeBtfMaterial(const YAML::Node &in, BtfMaterial &targe
 }
 
 void BtfMaterial::UploadDeviceData() {
+  btf_base.has_data = false;
+  const auto &coordinates = btf_base.shared_coordinates;
+  const auto &spatial = btf_base.pdf6d;
+  const auto &view = spatial.pdf4d;
+  const auto &polar = view.pdf3d;
+  const auto &angular = polar.pdf2d;
+  const auto &chroma = angular.index_ab;
+  const auto size_matches = [](const auto &table, int rows, int columns) {
+    return rows > 0 && columns > 0 && table.size() == static_cast<size_t>(rows) * columns;
+  };
+  const auto indices_fit = [](const auto &indices, int count, int first = 0) {
+    return std::all_of(indices.begin(), indices.end(), [=](int i) {
+      return i >= first && i - first < count;
+    });
+  };
+  if (coordinates.beta_size < 2 || coordinates.alpha_size < 2 || coordinates.theta_size < 2 ||
+      coordinates.phi_size < 1 ||
+      !(coordinates.theta_step > 0 && coordinates.phi_step > 0 && coordinates.alpha_step > 0) ||
+      shared_coordinates_beta_angles.size() != coordinates.beta_size || polar.theta_size != coordinates.theta_size ||
+      view.phi_size != coordinates.phi_size || angular.color.alpha_size != coordinates.alpha_size ||
+      angular.luminance.alpha_size != coordinates.alpha_size || angular.pdf1d.beta_size != coordinates.beta_size ||
+      chroma.beta_size != coordinates.beta_size || chroma.vector_color.channel_size < 2 || angular.slice_length != 2 ||
+      !size_matches(pdf6d, spatial.row_size, spatial.column_size) || pdf6d_scales.size() != pdf6d.size() ||
+      !size_matches(pdf4d, view.pdf4d_size, view.phi_size) || pdf4d_scales.size() != pdf4d.size() ||
+      !size_matches(pdf3d, polar.pdf3d_size, polar.theta_size) || pdf3d_scales.size() != pdf3d.size() ||
+      !size_matches(luminance_color_indices, angular.pdf2d_size, angular.slice_length) ||
+      !size_matches(pdf2d, angular.luminance.pdf2d_size, angular.luminance.alpha_size) ||
+      pdf2d_scales.size() != pdf2d.size() ||
+      !size_matches(pdf2d_colors, angular.color.pdf2d_size, angular.color.alpha_size) ||
+      !size_matches(pdf1d, angular.pdf1d.pdf1d_size, angular.pdf1d.beta_size) ||
+      !size_matches(index_ab, chroma.index_size, chroma.beta_size) ||
+      !size_matches(vector_color, chroma.vector_color.color_size, chroma.vector_color.channel_size) ||
+      !indices_fit(pdf6d, view.pdf4d_size, 1) || !indices_fit(pdf4d, polar.pdf3d_size) ||
+      !indices_fit(pdf3d, angular.pdf2d_size) || !indices_fit(pdf2d, angular.pdf1d.pdf1d_size) ||
+      !indices_fit(pdf2d_colors, chroma.index_size) || !indices_fit(index_ab, chroma.vector_color.color_size))
+    throw std::runtime_error("Invalid dimensions or indices in compressed BTF tables");
+  for (size_t i = 0; i < luminance_color_indices.size(); ++i) {
+    const int count = i % 2 ? angular.color.pdf2d_size : angular.luminance.pdf2d_size;
+    if (luminance_color_indices[i] < 0 || luminance_color_indices[i] >= count)
+      throw std::runtime_error("Invalid BTF luminance/color index");
+  }
   btf_base.shared_coordinates.beta_angles_buffer.Upload(shared_coordinates_beta_angles);
   btf_base.shared_coordinates.beta_angles_device_ptr =
       reinterpret_cast<float *>(btf_base.shared_coordinates.beta_angles_buffer.DevicePointer());
@@ -861,4 +912,20 @@ void BtfMaterial::UploadDeviceData() {
   ab.colors_device_ptr = reinterpret_cast<float *>(ab.colors_buffer.DevicePointer());
 
   btf_base.has_data = true;
+}
+
+BtfMaterial::~BtfMaterial() {
+  auto &spatial = btf_base.pdf6d;
+  auto &view = spatial.pdf4d;
+  auto &polar = view.pdf3d;
+  auto &angular = polar.pdf2d;
+  for (auto *buffer :
+       {&btf_base.shared_coordinates.beta_angles_buffer, &spatial.pdf6d_buffer, &spatial.pdf6d_scale_buffer,
+        &view.pdf4d_buffer, &view.pdf4d_scale_buffer, &polar.pdf3d_buffer, &polar.pdf3d_scale_buffer,
+        &angular.luminance_color_index_buffer, &angular.color.pdf2d_buffer, &angular.luminance.pdf1d_buffer,
+        &angular.luminance.pdf1d_scale_buffer, &angular.index_ab.indices_buffer, &angular.pdf1d.pdf1d_buffer,
+        &angular.index_ab.vector_color.colors_buffer}) {
+    if (buffer->d_ptr)
+      CUDA_CHECK_NOEXCEPT(Free(buffer->d_ptr));
+  }
 }

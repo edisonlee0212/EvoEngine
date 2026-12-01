@@ -44,7 +44,7 @@ __device__ inline void YCbCrToRgbNormalized(const glm::vec3 &yCbCr, glm::vec3 &r
     rgb[2] = 0.f;
 }
 
-__device__ inline int LogLuv2Rgb(const glm::vec3 &luv, glm::vec3 &rgb) {
+__device__ inline int LogLuv2Rgb(const glm::vec3 &luv, glm::vec3 &rgb, bool skip_hdr_srgb) {
   /*! \brief Conversion from LogLu'v' (not L*u*v*)  colour space according to
     [Ward98] into RGB colourspace for Observer. = 2degree, Illuminant = D65 */
 
@@ -84,6 +84,8 @@ __device__ inline int LogLuv2Rgb(const glm::vec3 &luv, glm::vec3 &rgb) {
 
   // 11/01/2009 - in fact, this should not be here - but it seems
   // that all UBO HDR images are gamma corrected  - Vlastimil
+  if (skip_hdr_srgb)
+    return 1;
   if (rgb[0] > 0.0031308f)
     rgb[0] = 1.055f * (float)powf((double)rgb[0], 1.f / 2.4f) - 0.055f;
   else
@@ -100,7 +102,7 @@ __device__ inline int LogLuv2Rgb(const glm::vec3 &luv, glm::vec3 &rgb) {
   return 1;
 }  //--- LogLuv2RGB -------------------------------------------
 
-__device__ inline int LogLuv2RgbNormalized(const glm::vec3 &luv, glm::vec3 &rgb) {
+__device__ inline int LogLuv2RgbNormalized(const glm::vec3 &luv, glm::vec3 &rgb, bool skip_hdr_srgb) {
   /*! \brief Conversion from LogLu'v' (not L*u*v*)  colour space according to
     [Ward98] into RGB colourspace for Observer. = 2degree, Illuminant = D65 */
 
@@ -144,6 +146,8 @@ __device__ inline int LogLuv2RgbNormalized(const glm::vec3 &luv, glm::vec3 &rgb)
 
   // 11/01/2009 - in fact, this should not be here - but it seems
   // that all UBO HDR images are gamma corrected  - Vlastimil
+  if (skip_hdr_srgb)
+    return 1;
   if (rgb[0] > 0.0031308f)
     rgb[0] = 1.055f * (float)powf((double)rgb[0], 1.f / 2.4f) - 0.055f;
   else
@@ -165,9 +169,9 @@ __device__ inline void UserCmToRgb(const glm::vec3 &user_color_model_data, glm::
 #ifndef ONLY_ONE_COLOR_SPACE
   if (tc.hdr_flag) {
     if (tc.use_btf_flag)
-      LogLuv2RgbNormalized(user_color_model_data, rgb);
+      LogLuv2RgbNormalized(user_color_model_data, rgb, tc.skip_hdr_srgb);
     else
-      LogLuv2Rgb(user_color_model_data, rgb);
+      LogLuv2Rgb(user_color_model_data, rgb, tc.skip_hdr_srgb);
   } else
 #endif
       if (tc.use_btf_flag) {
