@@ -13,6 +13,10 @@ Windows is the primary development platform. Linux builds are supported for the 
 
 The rendering demo image is captured from the editor layout prepared by `Scripts/prepare_demos.py`.
 
+## July sorghum fields
+
+On Windows, run `Regenerate-July-Fields.cmd` to rebuild both July fields from their shared assets. See the [one-command setup, requirements and results](Scripts/july_fields/README.md).
+
 ## Quick Start
 
 Clone with submodules:
