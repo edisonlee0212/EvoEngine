@@ -35,17 +35,27 @@ def build_runtime(cache, jobs):
                "DigitalAgriculture_PACKAGE", "LSystem_PACKAGE")
     disabled = ("PhysXPhysics_SERVICE", "Gpr_PACKAGE", "LogGrading_PACKAGE", "LogScanning_PACKAGE",
                 "MeshRepair_PACKAGE", "TextureBaking_PACKAGE", "Universe_PACKAGE")
-    run("cmake", "-S", ROOT, "-B", build, "-G", "Visual Studio 18 2026", "-A", "x64", "-T", "host=x64",
-        f"-DCMAKE_INSTALL_PREFIX={install.as_posix()}", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF", "-DEVOENGINE_INSTALL_PDBS=OFF",
-        f"-DPython_EXECUTABLE={Path(sys.executable).as_posix()}", f"-DCUDA_TOOLKIT_ROOT_DIR={Path(toolkit).as_posix()}",
-        *(f"-DEVOENGINE_ENABLE_{feature}=ON" for feature in enabled),
-        *(f"-DEVOENGINE_ENABLE_{feature}=OFF" for feature in disabled),
-        "-DEvoEngine_App-EvoEngineEditor=OFF", "-DEvoEngine_App-EvoEngineLauncher=OFF",
-        "-DEvoEngine_App-DigitalAgricultureApp=ON", "-DPythonBinding-PyDigitalAgriculture=ON",
-        "-DPythonBinding-PyEcoSysLab=OFF", "-DPythonBinding-PyEvoEngine=OFF")
-    run("cmake", "--build", build, "--config", "RelWithDebInfo", "--target", "PyDigitalAgriculture",
-        "DigitalAgricultureApp", "--parallel", jobs)
-    run("cmake", "--install", build, "--config", "RelWithDebInfo", "--prefix", install)
+    # The pinned zlib moves its tracked configuration header aside in out-of-source builds.
+    # Keep that behavior during compilation, then restore the caller's original bytes.
+    header = ROOT / "Extern/3rdParty/zlib/zlib/zconf.h"
+    original = header.read_bytes() if header.is_file() else None
+    try:
+        run("cmake", "-S", ROOT, "-B", build, "-G", "Visual Studio 18 2026", "-A", "x64", "-T", "host=x64",
+            f"-DCMAKE_INSTALL_PREFIX={install.as_posix()}", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF", "-DEVOENGINE_INSTALL_PDBS=OFF",
+            f"-DPython_EXECUTABLE={Path(sys.executable).as_posix()}", f"-DCUDA_TOOLKIT_ROOT_DIR={Path(toolkit).as_posix()}",
+            *(f"-DEVOENGINE_ENABLE_{feature}=ON" for feature in enabled),
+            *(f"-DEVOENGINE_ENABLE_{feature}=OFF" for feature in disabled),
+            "-DEvoEngine_App-EvoEngineEditor=OFF", "-DEvoEngine_App-EvoEngineLauncher=OFF",
+            "-DEvoEngine_App-DigitalAgricultureApp=ON", "-DPythonBinding-PyDigitalAgriculture=ON",
+            "-DPythonBinding-PyEcoSysLab=OFF", "-DPythonBinding-PyEvoEngine=OFF")
+        run("cmake", "--build", build, "--config", "RelWithDebInfo", "--target", "PyDigitalAgriculture",
+            "DigitalAgricultureApp", "--parallel", jobs)
+        run("cmake", "--install", build, "--config", "RelWithDebInfo", "--prefix", install)
+    finally:
+        moved = header.with_name("zconf.h.included")
+        if original is not None and not header.exists() and moved.is_file() and moved.read_bytes() == original:
+            with header.open("xb") as restored:
+                restored.write(original)
     return install / "python"
 
 
