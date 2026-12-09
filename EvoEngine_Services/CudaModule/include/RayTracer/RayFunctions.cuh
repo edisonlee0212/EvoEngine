@@ -108,8 +108,12 @@ static __forceinline__ __device__ void ClosestHitFunc(const RayTracerProperties 
         energy += perRayData.energy * NdotL * albedoColor;
       }
     } else if (perRayData.hit_count <= rayTracerProperties.ray_properties.bounces) {
-      glm::vec3 sun_direction;
-      energy += VisibleSkydomeSun(environment, hit_info, optixTraversableHandle, perRayData, u0, u1, sun_direction) * albedoColor;
+      glm::vec3 sun_direction = environment.sun_direction;
+      const auto direct =
+          VisibleSkydomeSun(environment, hit_info, optixTraversableHandle, perRayData, u0, u1, sun_direction);
+      const auto &surface = material->material_properties;
+      energy += direct * DirectCoatedDiffuse(albedoColor, hit_info.normal, -rayDirection, sun_direction,
+                                             surface.clear_coat, surface.clear_coat_roughness);
       bool needSample = false;
       if (hitCount <= 1 && material->material_properties.subsurface_factor > 0.0f &&
           material->material_properties.subsurface_radius.x > 0.0f) {

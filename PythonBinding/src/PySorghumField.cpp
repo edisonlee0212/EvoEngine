@@ -1128,6 +1128,16 @@ void PyDigitalAgriculture::RegisterSorghumFieldBindings(py::module& m) {
   m.def("GetParbarTopFaceSensorResults", &GetParbarTopFaceSensorResults, py::arg("sensor_group_handle"),
         py::arg("samples_per_panel") = 50);
   m.def("GetSorghumLsFieldState", &GetSorghumLsFieldState);
+  m.def("GetSorghumLsBladeBendMeasurements", [] {
+    const auto scene = ApplicationContext::Get().GetActiveScene();
+    if (!scene)
+      throw std::runtime_error("Load a grown field before measuring blade bend");
+    py::dict rows;
+    for (const auto entity : scene->GetPrivateComponentOwnersList<SorghumLS>())
+      rows[py::str(scene->GetEntityName(entity))] =
+          scene->GetOrSetPrivateComponent<SorghumLS>(entity).lock()->MeasureBladeBend();
+    return rows;
+  });
   m.def("SetSorghumLeafBtf", &SetSorghumLeafBtf, py::arg("asset_path"), py::arg("cultivar") = "", py::arg("seed") = 0,
         "Assign a measured material or group to published SorghumLS leaves and return the plant count.");
   m.def(

@@ -370,6 +370,8 @@ void ClampDescriptorValues(SorghumLSDescriptor& descriptor) {
   descriptor.leaf_material_albedo_color =
       glm::clamp(descriptor.leaf_material_albedo_color, glm::vec3(0.0f), glm::vec3(1.0f));
   descriptor.leaf_material_roughness = std::clamp(descriptor.leaf_material_roughness, 0.0f, 1.0f);
+  descriptor.leaf_clearcoat = std::clamp(descriptor.leaf_clearcoat, 0.0f, 1.0f);
+  descriptor.leaf_clearcoat_roughness = std::clamp(descriptor.leaf_clearcoat_roughness, 0.0f, 1.0f);
   descriptor.leaf_material_metallic = std::clamp(descriptor.leaf_material_metallic, 0.0f, 1.0f);
   descriptor.leaf_material_specular = std::clamp(descriptor.leaf_material_specular, 0.0f, 1.0f);
   descriptor.leaf_material_subsurface_factor = std::clamp(descriptor.leaf_material_subsurface_factor, 0.0f, 1.0f);
@@ -465,6 +467,8 @@ SampledSorghumParams SorghumLSDescriptor::Sample(std::mt19937& rng) const {
   p.leaf_roll_angle = leaf_roll_angle;
   p.leaf_curling = leaf_curling;
   p.leaf_bending = leaf_bending;
+  p.leaf_rank_height_bend_degrees = glm::clamp(leaf_rank_height_bend_degrees, -90.0f, 90.0f);
+  p.leaf_bend_reference_height_m = std::max(0.01f, leaf_bend_reference_height_m);
   p.leaf_waviness = leaf_waviness;
   p.leaf_waviness_frequency = std::max(0.0f, SampleDistribution(leaf_waviness_frequency, rng));
   p.leaf_waviness_width_fraction = leaf_waviness_width_fraction;
@@ -799,6 +803,8 @@ bool SorghumLSDescriptor::DrawEditorControls(const std::shared_ptr<EditorLayer>&
         "Within each variant: top blade, bottom blade, sheath/neck exterior, sheath/neck interior.");
     changed |= ImGui::ColorEdit3("Leaf Albedo Fallback", &leaf_material_albedo_color.x);
     changed |= ImGui::DragFloat("Leaf Roughness", &leaf_material_roughness, 0.01f, 0.0f, 1.0f);
+    changed |= ImGui::DragFloat("Leaf Clearcoat", &leaf_clearcoat, 0.01f, 0.0f, 1.0f);
+    changed |= ImGui::DragFloat("Leaf Clearcoat Roughness", &leaf_clearcoat_roughness, 0.01f, 0.0f, 1.0f);
     changed |= ImGui::DragFloat("Leaf Metallic", &leaf_material_metallic, 0.01f, 0.0f, 1.0f);
     changed |= ImGui::DragFloat("Leaf Specular", &leaf_material_specular, 0.01f, 0.0f, 1.0f);
     changed |= ImGui::DragFloat("Leaf Subsurface", &leaf_material_subsurface_factor, 0.01f, 0.0f, 1.0f);
@@ -893,6 +899,9 @@ bool SorghumLSDescriptor::DrawEditorControls(const std::shared_ptr<EditorLayer>&
     changed |= inspect_plotted_distribution("Roll Angle (Rank)", leaf_roll_angle);
     changed |= inspect_plotted_distribution("Leaf Curling / Opening (Rank, deg)", leaf_curling);
     changed |= inspect_plotted_distribution("Leaf Bending (Rank)", leaf_bending);
+    changed |=
+        ImGui::DragFloat3("Distal Bend, Low / Mid / High (deg)", &leaf_rank_height_bend_degrees.x, 0.5f, -90.0f, 90.0f);
+    changed |= ImGui::DragFloat("Bend Reference Collar Height (m)", &leaf_bend_reference_height_m, 0.01f, 0.01f, 10.0f);
     changed |= inspect_plotted_distribution("Leaf Waviness (Rank)", leaf_waviness);
     changed |= inspect_plotted_distribution("Leaf Waviness / Half Width (Rank)", leaf_waviness_width_fraction);
     changed |= leaf_waviness_frequency.Draw("Waviness Frequency", 0.1f);
@@ -1202,6 +1211,8 @@ void l_system_package::SerializeSorghumLSDescriptor(YAML::Emitter& out, const So
   target.leaf_roll_angle.Save("leaf_roll_angle", out);
   target.leaf_curling.Save("leaf_curling", out);
   target.leaf_bending.Save("leaf_bending", out);
+  out << YAML::Key << "leaf_rank_height_bend_degrees" << YAML::Value << target.leaf_rank_height_bend_degrees;
+  out << YAML::Key << "leaf_bend_reference_height_m" << YAML::Value << target.leaf_bend_reference_height_m;
   target.leaf_waviness.Save("leaf_waviness", out);
   target.leaf_waviness_frequency.Save("leaf_waviness_frequency", out);
   target.leaf_waviness_width_fraction.Save("leaf_waviness_width_fraction", out);
@@ -1314,6 +1325,8 @@ void l_system_package::SerializeSorghumLSDescriptor(YAML::Emitter& out, const So
   out << YAML::Key << "leaf_atlas_semantic_quadrants" << YAML::Value << target.leaf_atlas_semantic_quadrants;
   out << YAML::Key << "leaf_material_albedo_color" << YAML::Value << target.leaf_material_albedo_color;
   out << YAML::Key << "leaf_material_roughness" << YAML::Value << target.leaf_material_roughness;
+  out << YAML::Key << "leaf_clearcoat" << YAML::Value << target.leaf_clearcoat;
+  out << YAML::Key << "leaf_clearcoat_roughness" << YAML::Value << target.leaf_clearcoat_roughness;
   out << YAML::Key << "leaf_material_metallic" << YAML::Value << target.leaf_material_metallic;
   out << YAML::Key << "leaf_material_specular" << YAML::Value << target.leaf_material_specular;
   out << YAML::Key << "leaf_material_subsurface_factor" << YAML::Value << target.leaf_material_subsurface_factor;
@@ -1543,6 +1556,8 @@ void l_system_package::DeserializeSorghumLSDescriptor(const YAML::Node& in, Sorg
     ScalePlottedDistributionRange(leaf_curling, kLeafCurlingLegacyScaleDeg);
   }
   leaf_bending.Load("leaf_bending", in);
+  target.leaf_rank_height_bend_degrees = in["leaf_rank_height_bend_degrees"].as<glm::vec3>(glm::vec3(0.0f));
+  target.leaf_bend_reference_height_m = in["leaf_bend_reference_height_m"].as<float>(1.5f);
   leaf_waviness.Load("leaf_waviness", in);
   LoadSingleDistributionWithScalarFallback(in, "leaf_waviness_frequency", leaf_waviness_frequency);
   if (in["leaf_waviness_width_fraction"])
@@ -1709,6 +1724,8 @@ void l_system_package::DeserializeSorghumLSDescriptor(const YAML::Node& in, Sorg
   }
   if (in["leaf_material_roughness"])
     leaf_material_roughness = in["leaf_material_roughness"].as<float>();
+  target.leaf_clearcoat = in["leaf_clearcoat"].as<float>(0.0f);
+  target.leaf_clearcoat_roughness = in["leaf_clearcoat_roughness"].as<float>(0.4f);
   if (in["leaf_material_metallic"])
     leaf_material_metallic = in["leaf_material_metallic"].as<float>();
   if (in["leaf_material_specular"])

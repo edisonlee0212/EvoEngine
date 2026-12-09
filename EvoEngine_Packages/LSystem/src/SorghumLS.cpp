@@ -551,6 +551,43 @@ void SorghumLS::GenerateGeometryEntities(const bool uncapped_growth, const bool 
   GrowToTargetGDD(uncapped_growth);
 }
 
+std::vector<std::array<double, 6>> SorghumLS::MeasureBladeBend() const {
+  std::vector<std::array<double, 6>> result;
+  auto original = growth_model.sampled;
+  original.leaf_rank_height_bend_degrees = glm::vec3(0.0f);
+  auto settings = leaf_mesh_settings;
+  if (const auto scene = GetScene())
+    settings.gravity_local_m_s2 = glm::conjugate(scene->GetDataComponent<GlobalTransform>(GetOwner()).GetRotation()) *
+                                  glm::vec3(0.0f, -9.80665f, 0.0f);
+  StemContext stem;
+  SorghumSpline before, after;
+  for (const auto handle : growth_model.graph.PeekSortedNodeList()) {
+    const auto& node = growth_model.graph.PeekNode(handle);
+    if (!node.data.Is<SorghumLeaf>())
+      continue;
+    const auto& leaf = node.data.Get<SorghumLeaf>();
+    if (!leaf.alive || !BuildStemContextForLeafNode(growth_model.graph, handle, stem))
+      continue;
+    BuildLeafSplineFromState(leaf, stem, original, settings, before);
+    BuildLeafSplineFromState(leaf, stem, growth_model.sampled, settings, after);
+    if (before.segments.size() != after.segments.size() || before.segments.empty())
+      throw std::runtime_error("Blade sampling changed during bend verification");
+    double arc_difference = 0.0, max_width_change = 0.0;
+    for (size_t i = 0; i < after.segments.size(); ++i) {
+      max_width_change =
+          std::max(max_width_change, 2.0 * std::abs(after.segments[i].radius - before.segments[i].radius));
+      if (i == 0)
+        continue;
+      arc_difference += glm::distance(after.segments[i].position, after.segments[i - 1].position) -
+                        glm::distance(before.segments[i].position, before.segments[i - 1].position);
+    }
+    result.push_back({static_cast<double>(leaf.rank), leaf.blade_length, leaf.blade_max_width, arc_difference,
+                      max_width_change,
+                      glm::distance(after.segments.back().position, before.segments.back().position)});
+  }
+  return result;
+}
+
 std::shared_ptr<const SorghumGeometrySnapshot> SorghumLS::GenerateGeometrySnapshot(const bool uncapped_growth,
                                                                                    const uint32_t max_growth_steps) {
   growth_model.Reset();
@@ -1001,6 +1038,8 @@ void SorghumLS::PublishGeometrySnapshot(const std::shared_ptr<const SorghumGeome
       shade.pbr_base_color_factor = glm::vec4(albedo ? glm::vec3(1.0f) : leaf_color, 1.0f);
       shade.pbr_metallic_factor = descriptor ? descriptor->leaf_material_metallic : 0.0f;
       shade.pbr_roughness_factor = descriptor ? descriptor->leaf_material_roughness : 0.72f;
+      shade.clearcoat_factor = descriptor ? descriptor->leaf_clearcoat : 0.0f;
+      shade.clearcoat_roughness = descriptor ? descriptor->leaf_clearcoat_roughness : 0.4f;
       shade.specular_factor = descriptor ? descriptor->leaf_material_specular : 0.45f;
       shade.double_sided = 1;
       shade.diffuse_transmission_factor = glm::clamp(transmission, 0.0f, 1.0f);

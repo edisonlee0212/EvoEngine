@@ -223,6 +223,34 @@ TEST(LSystemLeafMorphology, SpatialBendingProfileIsIndependentFromTemporalDevelo
   EXPECT_GT(glm::distance(first_tip, spatial_changed.segments.back().position), 0.1f);
 }
 
+TEST(LSystemLeafMorphology, RankHeightBendPreservesLengthsWidthsAndCollar) {
+  auto leaf = MakeMechanicalLeaf();
+  const auto baseline = MakeMechanicalLeafParams(0.0f);
+  auto bend = baseline;
+  bend.leaf_rank_height_bend_degrees = glm::vec3(-40.0f, 20.0f, 65.0f);
+  auto moved = [&](int rank, float stem_offset) {
+    leaf.rank = rank;
+    auto stem = MakeVerticalStem();
+    for (auto& s : stem.segments)
+      s.position.y += stem_offset;
+    const auto original = BuildMechanicalLeaf(leaf, baseline, stem);
+    const auto modified = BuildMechanicalLeaf(leaf, bend, stem);
+    EXPECT_EQ(original.segments.size(), modified.segments.size());
+    EXPECT_LT(glm::distance(original.segments.front().position, modified.segments.front().position), 1e-7f);
+    for (size_t i = 1; i < modified.segments.size(); ++i) {
+      const auto& a = original.segments[i];
+      const auto& b = modified.segments[i];
+      EXPECT_NEAR(glm::distance(a.position, original.segments[i - 1].position),
+                  glm::distance(b.position, modified.segments[i - 1].position), 5e-7f);
+      EXPECT_EQ(a.radius, b.radius);
+    }
+    return modified.segments.back().position - original.segments.back().position;
+  };
+  const auto lower = moved(0, 0.0f);
+  EXPECT_GT(glm::distance(lower, moved(9, 0.0f)), 0.05f);
+  EXPECT_GT(glm::distance(lower, moved(0, 0.5f)), 0.01f);
+}
+
 TEST(LSystemLeafMorphology, DistalBendCanDoubleAtTheTipWithoutChangingTheFirstHalf) {
   auto baseline_params = MakeMechanicalLeafParams(0.0f);
   baseline_params.bending_along_leaf.mean.curve.UnsafeGetValues() = {{0.0f, 0.0f},  {0.3f, 0.0f},   {0.5f, 0.08f},
