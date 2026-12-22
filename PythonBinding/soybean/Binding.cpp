@@ -60,10 +60,9 @@ struct Word {
 
 using Surfaces = std::array<const Surface*, 3>;
 
-void sample(const Surfaces& surfaces, const vector<Module>& modules, const Word& word, bool beans, unsigned sample_seed,
-            int count, float* xyz, int* labels, int* triangles) {
-  // The cumulative weights span all three meshes. Repeated weights skip
-  // zero-area triangles and (by default) the seeds inside closed pods.
+void sample(const Surfaces& surfaces, const Word& word, unsigned sample_seed, int count, float* xyz, int* labels,
+            int* triangles) {
+  // Sample by area across all surfaces. Zero-area triangles have zero probability.
   std::array<vector<double>, 3> cdf;
   double total = 0;
   std::array<int, 3> offset{};
@@ -74,8 +73,8 @@ void sample(const Surfaces& surfaces, const vector<Module>& modules, const Word&
     cdf[n].reserve(s.f.size());
     for (size_t i = 0; i < s.f.size(); ++i) {
       auto t = s.f[i];
-      if (beans || modules[s.owner[i]].symbol != 'B')
-        total += length(cross(s.v[t.y] - s.v[t.x], s.v[t.z] - s.v[t.x]));
+
+      total += length(cross(s.v[t.y] - s.v[t.x], s.v[t.z] - s.v[t.x]));
       cdf[n].push_back(total);
     }
   }
@@ -130,8 +129,9 @@ void add_mesh(py::dict& result, const Surfaces& surfaces, const Word& word) {
   result["triangle_module"] = owners;
 }
 
-py::dict generate(float day, unsigned seed, int points, unsigned sample_seed, bool coarse, bool include_beans,
-                  bool mesh, float axis_scale, float petiole_scale, float blade_scale, float lift) {
+py::dict generate(float day, unsigned seed, int points, unsigned sample_seed, bool coarse, double diversity,
+                  const Settings& overrides, bool mesh, float axis_scale, float petiole_scale, float blade_scale,
+                  float lift) {
   if (!(day >= 2.5f && day <= 125.f))
     throw py::value_error("day must be in [2.5, 125]");
   if (seed > 1000000)
@@ -144,7 +144,7 @@ py::dict generate(float day, unsigned seed, int points, unsigned sample_seed, bo
   if (!std::isfinite(lift))
     throw py::value_error("lift must be finite");
 
-  Model plant{day, seed, axis_scale, petiole_scale, blade_scale, lift, coarse};
+  Model plant{day, seed, axis_scale, petiole_scale, blade_scale, lift, coarse, draw(seed, diversity, overrides)};
   const Surfaces surfaces{&plant.skin, &plant.leaf, &plant.petals};
   py::array_t<float> xyz({points, 3});
   py::array_t<int> labels(points);
@@ -157,7 +157,7 @@ py::dict generate(float day, unsigned seed, int points, unsigned sample_seed, bo
     plant.grow();
     Word w(plant.modules);
     if (points)
-      sample(surfaces, plant.modules, w, include_beans, sample_seed, points, data, ids, tri);
+      sample(surfaces, w, sample_seed, points, data, ids, tri);
     return w;
   }();
 
@@ -202,9 +202,31 @@ PYBIND11_MODULE(soybean, m) {
     names[py::str(std::string(1, symbol))] = py::cast(fields);
   }
   m.attr("parameter_names") = names;
+  py::dict population;
+  for (const auto& p : soybean::priors) {
+    py::dict item;
+    item["unit"] = p.unit;
+    item["mean"] = p.mean;
+    item["sd"] = p.sd;
+    item["low"] = p.lo;
+    item["high"] = p.hi;
+    py::dict factors;
+    factors[soybean::factor_names[p.a]] = p.wa;
+    if (p.b != soybean::none)
+      factors[soybean::factor_names[p.b]] = p.wb;
+    item["loadings"] = factors;
+    population[p.name] = item;
+  }
+  m.attr("population") = population;
+  m.def(
+      "sample_traits",
+      [](unsigned seed, double diversity, const soybean::Settings& overrides) {
+        return soybean::values(soybean::draw(seed, diversity, overrides));
+      },
+      py::arg("seed"), py::arg("diversity") = 1., py::arg("overrides") = soybean::Settings{});
   m.def("generate", &soybean::generate, "Grow a single shoot at an absolute model day. Lengths in metres, Y up.",
         py::arg("day"), py::arg("seed") = 251, py::kw_only(), py::arg("points") = 4096, py::arg("sample_seed") = 0,
-        py::arg("coarse") = false, py::arg("include_beans") = false, py::arg("mesh") = false,
-        py::arg("axis_scale") = .975f, py::arg("petiole_scale") = 1.09f, py::arg("blade_scale") = 1.12f,
-        py::arg("lift") = -.225f);
+        py::arg("coarse") = false, py::arg("diversity") = 1., py::arg("overrides") = soybean::Settings{},
+        py::arg("mesh") = false, py::arg("axis_scale") = .975f, py::arg("petiole_scale") = 1.09f,
+        py::arg("blade_scale") = 1.12f, py::arg("lift") = -.225f);
 }

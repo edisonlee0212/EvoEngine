@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glm/glm.hpp>
+#include "Traits.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -27,15 +28,11 @@ inline float S(float a, float b, float d) {
   return q * q * (3 - 2 * q);
 }
 inline float rand01(unsigned x) {
-  x ^= x >> 16;
-  x *= 0x7feb352du;
-  x ^= x >> 15;
-  x *= 0x846ca68bu;
-  x ^= x >> 16;
-  return float(x >> 8) / 16777216.f;
+  return float(mix_bits(x) >> 8) / 16777216.f;
 }
+// Fixed local variation per plant, axis, rank and organ, independent of sample time.
 inline float jitter(unsigned k) {
-  return rand01(k) * 2 - 1;
+  return glm::clamp(float(.49 * normal(k)), -1.f, 1.f);
 }
 inline V radial(float a) {
   return {cosf(a), 0, sinf(a)};
@@ -62,14 +59,13 @@ inline const std::map<char, vector<string>> fields = {
     {'U', {"arch_y", "start_radius_m", "end_radius_m", "side"}},
     {'L',
      {"azimuth_rad", "pitch_rad", "length_m", "width_m", "open", "senescence", "phase_rad", "twist_rad", "roll_rad",
-      "sag_rad", "fold_rad", "turn_rad", "asymmetry", "simple"}},
+      "sag_rad", "fold_rad", "turn_rad", "asymmetry", "simple", "ripple_scale"}},
     {'R', {"azimuth_rad", "growth", "start_radius_m", "end_radius_m"}},
     {'D', {"azimuth_rad", "insertion", "size", "arch_y", "start_radius_m", "end_radius_m", "retained", "slot"}},
-    {'F', {"azimuth_rad", "size", "open"}},
+    {'F', {"azimuth_rad", "size", "open", "scale"}},
     {'O',
-     {"length_m", "across_x", "across_y", "across_z", "half_width_m", "half_thickness_m", "bow_m", "seed_count", "fill",
-      "growth", "dry"}},
-    {'B', {"across_x", "across_y", "across_z", "half_width_m", "half_thickness_m", "fill", "slot"}}};
+     {"length_m", "across_x", "across_y", "across_z", "half_width_m", "half_thickness_m", "bow_m", "taper", "relief",
+      "growth", "dry", "plumpness", "beak_m"}}};
 
 struct Module {
   char symbol;
@@ -102,6 +98,7 @@ struct Model {
   unsigned seed;
   float elong, spread, bladeSize, lift;
   bool coarse;
+  Traits g;
   Surface skin, leaf, petals;
   vector<Module> modules;
 
@@ -160,23 +157,24 @@ struct Model {
     tube(v, coarse ? 5 : 7, 0);
   }
 
-  void oval(Surface& m, V p, V q, V across, float w, float thick, float bow = 0, int seedCount = 0, float fill = 0) {
+  void oval(Surface& m, V p, V q, V across, float w, float thick, float bow = 0, float taper = 0, float relief = 0) {
     if (distance(p, q) < 1e-6f || w < 1e-7f)
       return;
     V d = safe(q - p), z = safe(cross(d, across)), x = safe(cross(z, d));
-    int N = coarse ? (seedCount ? 9 : 4) : (seedCount ? 48 : 12);
-    int M = coarse ? (seedCount ? 8 : 5) : (seedCount ? 24 : 12);
+    int N = coarse ? (taper ? 9 : 4) : (taper ? 48 : 12);
+    int M = coarse ? (taper ? 8 : 5) : (taper ? 24 : 12);
     for (int j = 0; j <= N; j++) {
       float u = j / float(N), theta = piF * u;
-      float envelope = powf(glm::max(.00001f, sinf(theta)), seedCount ? .32f : .64f);
-      float bulge = seedCount ? powf(sinf(piF * seedCount * u), 2) * fill : 0;
-      float a = w * envelope * (1 + .22f * bulge), b = thick * envelope * (1 + .83f * bulge);
+      float envelope = powf(glm::max(.00001f, sinf(theta)), taper ? taper : .64f);
+      // One continuous pod envelope with a shallow waist.
+      float lobing = relief * sinf(theta) * cosf(4 * piF * u);
+      float a = w * envelope * (1 + .28f * lobing), b = thick * envelope * (1 + lobing);
       V center = mix(p, q, u) + x * (bow * sinf(theta));
       unsigned offset = (unsigned)m.v.size();
       for (int k = 0; k < M; k++) {
         float phi = k * 2 * piF / M, co = cosf(phi), si = sinf(phi);
 
-        float seam = seedCount ? powf(abs(co), 36) : 0;
+        float seam = taper ? powf(abs(co), 36) : 0;
         m.v.push_back(center + x * (a * co * (1 + .06f * seam)) + z * (b * si));
       }
       if (j)
@@ -192,13 +190,16 @@ struct Model {
     if (len < 1e-5f)
       return;
     constexpr int N = 16, M = 10;
-    float turnNoise = jitter(id + 2), sideNoise = jitter(id + 4);
-    float phase = jitter(id) * piF, twist = .37f * jitter(id + 1), roll = .38f * jitter(id + 7);
-    float sag = (.64f + .31f * jitter(id + 3) + old * .43f) * open;
-    float fold = (1 - open) * 1.22f + .105f + .095f * rand01(id + 6);
+    float turnNoise = g.leaf_turn + .21f * jitter(id + 2), sideNoise = g.leaf_asym + .07f * jitter(id + 4);
+    float phase = jitter(id) * piF, twist = g.leaf_twist + .30f * jitter(id + 1),
+          roll = g.leaf_roll + .28f * jitter(id + 7);
+    float sag = (g.leaf_sag * (1 + .39f * jitter(id + 3)) + old * .34f) * open;
+    float fold = (1 - open) * 1.09f + g.leaf_fold * (1 + .32f * jitter(id + 6));
+    const size_t startV = leaf.v.size(), startF = leaf.f.size();
+    float floorY = base.y;
     V mid = base;
     auto tangent = [&](float u) {
-      return dir(az + .25f * u * turnNoise, pitch - sag * (u + .55f * u * u) + .067f * sinf(6 * u));
+      return dir(az + u * turnNoise, pitch - sag * (u + .55f * u * u) + .067f * sinf(6 * u));
     };
     for (int i = 0; i <= N; i++) {
       float u = i / float(N);
@@ -213,12 +214,14 @@ struct Model {
       unsigned start = (unsigned)leaf.v.size();
       for (int j = 0; j <= M; ++j) {
         float v = 2.f * j / M - 1, y = abs(v);
-        float r = .5f * width * profile * v * (1 + .084f * v * sideNoise + .019f * sinf(17 * u + phase + v));
+        float r = .5f * width * profile * v * (1 + v * sideNoise + .019f * sinf(17 * u + phase + v));
         float ripples = .021f * sinf(29 * u + phase + v * 2) + .011f * sinf(52 * u + v * 6);
-        float h = abs(r) * (sinf(fold) - .27f * open * y * y + ripples * y + .025f * cosf(43 * u - 4 * y));
+        float h =
+            abs(r) * (sinf(fold) - .27f * open * y * y + g.leaf_ripple * ripples * y + .025f * cosf(43 * u - 4 * y));
         h += width * profile * .006f * sinf(25 * u + phase + 4 * v) * sinf(17 * v) * open;
         V p = mid + x * (r * cosf(fold)) + n * h + d * (r * v * .09f * sinf(piF * u * 1.7f));
 
+        floorY = glm::min(floorY, p.y);
         leaf.v.push_back(p);
       }
       if (i) {
@@ -230,17 +233,29 @@ struct Model {
       }
     }
 
+    // Raise a low blade at its hinge before committing the geometry and label.
+    // Preserve its length and surface instead of flattening vertices against the soil.
+    if (floorY < 0 && pitch < 1.38f && base.y > 0) {
+      leaf.v.resize(startV);
+      leaf.f.resize(startF);
+      lamina(base, az, glm::min(1.38f, pitch + .07f - 1.5f * floorY / len), len, width, open, old, id, label, parent,
+             birth, simple);
+      return;
+    }
     record('L', label, parent, birth, base, mid, width * .5f,
-           {az, pitch, len, width, open, old, phase, twist, roll, sag, fold, .25f * turnNoise, .084f * sideNoise,
-            float(simple)});
+           {az, pitch, len, width, open, old, phase, twist, roll, sag, fold, turnNoise, sideNoise, float(simple),
+            g.leaf_ripple});
   }
   void foliage(V p, float a, float birth, float scale, int id, string parent, bool simple = false) {
     float age = day - birth;
-    float drop = simple ? 35 + 2 * jitter(id) : glm::min(119.f, 81 + .66f * birth + 7 * jitter(id));
-    float old = S(drop - (simple ? 8 : 16), drop - 1, day);
-    float growth = S(0, 12, age), leafGrowth = S(0, 11, age), open = S(.8, 9, age);
+    float drop =
+        simple ? g.simple_drop + 2 * jitter(id)
+               : glm::min(g.last_drop, g.last_drop - g.drop_span + g.drop_span * unit(birth / 53.f) + 6 * jitter(id));
+    drop = glm::min(g.last_drop, glm::max(drop, birth + g.blade_days + 4));
+    float old = S(drop - g.senesce_days * (simple ? .61f : 1.f), drop - 1, day);
+    float growth = S(0, g.petiole_days, age), leafGrowth = S(0, g.blade_days, age), open = S(.6f, g.open_days, age);
     scale *= simple ? .82f : (.72f + .40f * S(7, 32, birth));
-    float extension = scale * growth, tip = S(0, 3, age);
+    float extension = scale * growth, tip = S(0, 3, age) * g.support_scale;
     V side = radial(a + piF / 2);
     string stem = parent + "/pet" + to_string(id);
     if (tip < .002f)
@@ -255,20 +270,23 @@ struct Model {
     if (day >= drop || growth < .0001f)
       return;
     // Petioles bend and hang before the discrete abscission event.
-    float fall = S(drop - 3.5f, drop, day);
-    float tilt = (simple ? .2f : .56f) + .28f * jitter(id + 31) + .19f * S(31, 50, birth) + lift + .74f * (1 - open) -
-                 .56f * old - .79f * fall;
-    float len = extension * (simple ? .027f : .133f) * (.93f + .195f * jitter(id + 8)) * spread;
+    float fall = S(drop - g.fall_days, drop, day);
+    float tilt = (simple ? .22f : g.petiole_angle) + .26f * jitter(id + 31) + .16f * S(31, 50, birth) + lift + .225f +
+                 .62f * (1 - open) - .49f * old - .58f * fall;
+    float len = extension * (simple ? .027f : .133f) * (.93f + .195f * jitter(id + 8)) * spread * g.petiole_scale;
     len *= 1 - .23f * S(41, 53, birth) + .07f * S(20, 37, birth);
     if (simple)
       len *= .89f;
+    float blade = bladeSize * g.leaf_scale * scale * leafGrowth * (simple ? .067f : .104f);
+    float clearance = blade * (.56f + .36f * old);
+    tilt = glm::clamp(tilt, asinf(glm::clamp((clearance - p.y) / glm::max(.001f, len), -.94f, .78f)), 1.45f);
     V q = p + len * dir(a, tilt);
 
-    V arch = len * (.08f * up + .037f * jitter(id + 11) * side);
+    V arch = len * (g.petiole_arch * up + .037f * jitter(id + 11) * side);
     stalk(p, q, arch, .00133f * tip, .00086f * tip);
     record('P', stem, parent, birth, p, q, .00133f * tip,
            {a, tilt, len, arch.x, arch.y, arch.z, .00133f * tip, .00086f * tip, drop, float(simple)});
-    V joint = q + dir(a, .22f + .48f * (1 - open)) * .021f * extension;
+    V joint = q + dir(a, .22f + .48f * (1 - open)) * g.rachis_length * extension;
     if (!simple) {
       stalk(q, joint, up * .001f * extension, .00077f * tip, .00053f * tip);
       record('H', stem + "/rachis", stem, birth, q, joint, 0, {.001f * extension, .00077f * tip, .00053f * tip});
@@ -277,8 +295,9 @@ struct Model {
       if (i && simple)
         continue;
       int key = id + 13 * i;
-      float az = a + i * (1.30f + .12f * jitter(key + 3)) * (.55f + .45f * open);
-      float pitch = .24f + .25f * jitter(key + 1) + 1.08f * (1 - open) - old * .61f - .61f * fall;
+      float az = a + i * (g.leaf_fan + .12f * jitter(key + 3)) * (.55f + .45f * open);
+      float pitch = glm::clamp(g.leaf_pitch + .25f * jitter(key + 1) + 1.04f * (1 - open) - old * .53f - .55f * fall,
+                               -1.18f, 1.44f);
       V b = (i || simple) ? q : joint;
       V start = b + .0038f * tip * dir(az, pitch + .13f);
 
@@ -286,44 +305,52 @@ struct Model {
       string base = stem + "/pulvinus" + to_string(i);
       record('U', base, i || simple ? stem : stem + "/rachis", birth, b, start, 0,
              {.0004f * tip, .00062f * tip, .00055f * tip, float(i)});
-      float L =
-          bladeSize * scale * leafGrowth * (simple ? .067f : (i ? .087f : .104f)) * (1 + .113f * jitter(key + 45));
-      lamina(start, az, pitch, L, L * (simple ? .84f : .645f + .076f * jitter(key + 4)), open, old, key,
+      float L = blade * (i ? g.lateral_ratio : 1) * (1 + .113f * jitter(key + 45));
+      lamina(start, az, pitch, L, L * (simple ? .84f : g.leaf_ratio * (1 + .105f * jitter(key + 4))), open, old, key,
              base + "/blade", base, birth, simple);
     }
   }
   // Axillary raceme -> successive pedicels -> bud -> open flower -> retained ovary or abortion.
   void raceme(V p, float az, float first, int key, string parent) {
-    float g = S(first - 6, first + 4, day);
-    if (g < .003f)
+    const float budStart = first - g.bud_days - 2;
+    float extent = S(budStart, first + 4, day);
+    if (extent < .003f)
       return;
-    V q = p + dir(az, .89f) * (.024f * g);
+    V q = p + dir(az, g.raceme_angle) * (g.raceme_length * extent * (1 + .14f * jitter(key + 41)));
     string rid = parent + "/raceme";
-
-    stalk(p, q, V(0), .00081f * g, .00024f * g);
-    oval(skin, q, q + .0019f * g * dir(az, .92f), radial(az + 1.57f), .00064f * g, .00049f * g);
-    record('R', rid, parent, first - 6, p, q, 0, {az, g, .00081f * g, .00024f * g});
-    for (int j = 0; j < 5; j++) {
-      float t = first + j * 1.31f, age = day - t;
-      bool retain = j == 0 || (j < 4 && rand01(key + 81 * j) > .43f);
-      float flower = S(-4, .1f, age) * (1 - S(1, 3.5f, age));
-      float size = S(-4, 0, age) * (retain ? 1 : 1 - S(1, 4, age));
+    stalk(p, q, V(0), .00081f * extent, .00024f * extent);
+    oval(skin, q, q + .0019f * extent * dir(az, g.raceme_angle), radial(az + 1.57f), .00064f * extent,
+         .00049f * extent);
+    record('R', rid, parent, budStart, p, q, 0, {az, extent, .00081f * extent, .00024f * extent});
+    int slots = glm::clamp(int(std::round(g.pedicels + 1.3f * jitter(key + 45))), 2, 9);
+    for (int j = 0; j < slots; j++) {
+      float t = first + j * g.floret_gap, age = day - t;
+      if (t > glm::min(g.last_drop - g.pod_start - .76f * g.pod_days - 4,
+                       124.f - g.pod_start - .76f * g.pod_days - g.plump_days))
+        break;
+      // Reduce set on unusually floriferous architectures without a hard pod cap.
+      float potential = (g.main_nodes - 3 + g.branches * g.branch_nodes) * g.pedicels * g.retention;
+      float setRate = g.retention * powf(glm::min(1.f, 91.f / potential), .86f);
+      bool retain = rand01(key + 400 + 81 * j) < glm::clamp(setRate + .16f - .32f * j / (slots - 1), .04f, .94f);
+      float flower = S(-g.bud_days, .1f, age) * (1 - S(.32f * g.bloom_days, g.bloom_days, age));
+      float size = S(-g.bud_days, 0, age) * (retain ? 1 : 1 - S(.32f * g.bloom_days, g.bloom_days + .6f, age));
       if (size < .003f)
         continue;
       float a = az + (j % 2 ? 1 : -1) * (.42f + .315f * j) + jitter(key + j) * .18f;
-      V b = mix(p, q, .25f + .18f * j), side = radial(a + piF / 2);
-      V s = b + size * .0082f * dir(a, .42f - .17f * j);
+      float insertion = .25f + .72f * j / (slots - 1);
+      V b = mix(p, q, insertion), side = radial(a + piF / 2);
+      V s = b + size * g.pedicel_length * dir(a, .42f - .17f * j);
       string ped = rid + "/" + to_string(j);
-
       stalk(b, s, .001f * size * up, .00049f * size, .00038f * size);
       for (int k = -1; k < 2; k++) {
         V sep = s + (.002f * dir(a, .15f) + .0014f * k * side + .0012f * (k ? -.5f : 1.f) * up) * size;
         oval(skin, s - .0007f * size * dir(a, 0), sep, side, .00086f * size, .00049f * size);
       }
-      record('D', ped, rid, t - 4, b, s, 0,
-             {a, .25f + .18f * j, size, .001f * size, .00049f * size, .00038f * size, float(retain), float(j)});
+      record('D', ped, rid, t - g.bud_days, b, s, 0,
+             {a, insertion, size, .001f * size, .00049f * size, .00038f * size, float(retain), float(j)});
       if (flower > .01f) {
-        float open = S(-1.4f, .35f, age);
+        float open = S(-.35f * g.bud_days, .1f * g.bloom_days, age);
+        flower *= g.flower_scale;
         V front = dir(a, .15f);
         V top = s + flower * (front * (.005f - .0059f * open) + up * (.002f + open * .0047f));
         // Cupped, notched standard petal, with a pale throat and nectar guides.
@@ -351,35 +378,30 @@ struct Model {
                .00062f * flower, -.00067f * flower);
         }
 
-        record('F', ped + "/flower", ped, t - 4, s, top, 0, {a, flower, open});
+        record('F', ped + "/flower", ped, t - g.bud_days, s, top, 0, {a, flower, open, g.flower_scale});
       }
-      if (!retain || age <= 2)
+      if (!retain || age <= g.pod_start)
         continue;
-      int count = rand01(key + j + 17) > .33f ? 3 : 2;
-      float grow = S(2, 21, age), wide = S(2, 23, age), fill = S(glm::max(57.f, t + 14), glm::max(78.f, t + 33), day);
+      float grow = S(g.pod_start, g.pod_start + g.pod_days, age);
       if (grow < .0001f)
         continue;
-      float dry = S(89 + 6 * jitter(key + j), 115 + 4 * jitter(key + j), day);
-      float len = (.017f + .011f * count) * grow * (1 + .108f * jitter(key + j * 72));
-      V d = dir(a, .04f - (1.06f + .26f * jitter(key + j * 13)) * S(2, 29, age));
+      float wide = S(g.pod_start, g.pod_start + 1.09f * g.pod_days, age);
+      const float swellStart = t + g.pod_start + .76f * g.pod_days;
+      float plump = S(swellStart, swellStart + g.plump_days, day);
+      float dry = S(glm::max(swellStart, g.last_drop - g.dry_days) + 2 * jitter(key + j), g.last_drop + 3, day);
+      float len = g.pod_length * grow * (1 + .185f * jitter(key + 201 + j * 72));
+      V d = dir(a, .04f - (g.pod_angle + .19f * jitter(key + j * 13)) *
+                              S(g.pod_start, g.pod_start + 1.38f * g.pod_days, age));
       V end = s + len * d;
-      V across = safe(cross(side, d) + .44f * jitter(key + j + 10) * side);
-      float w = .0047f * wide, h = wide * (.00114f + .00128f * fill);
-
-      oval(skin, s, end, across, w, h, .0046f * grow, count, fill);
-      stalk(end, end + grow * (.003f * d - .0015f * across), V(0), .00065f * grow, .00009f * grow);
-      record('O', ped + "/pod", ped, t + 2, s, end, w,
-             {len, across.x, across.y, across.z, w, h, .0046f * grow, float(count), fill, grow, dry});
-      for (int k = 0; k < count && fill > 0; k++) {
-        float u = (k + .5f) / count;
-        V center = mix(s, end, u) + across * .0046f * grow * sinf(piF * u);
-        V halfD = d * .0044f * fill;
-
-        oval(skin, center - halfD, center + halfD, across, .00332f * fill, .00276f * fill);
-        record('B', ped + "/pod/seed" + to_string(k), ped + "/pod", glm::max(57.f, t + 14), center - halfD,
-               center + halfD, .00332f * fill,
-               {across.x, across.y, across.z, .00332f * fill, .00276f * fill, fill, float(k)});
-      }
+      float roll = g.pod_roll + .44f * jitter(key + j + 10);
+      V across = safe(cross(side, d) * cosf(roll) + sinf(roll) * side);
+      float w = .5f * g.pod_width * wide * (1 - .065f * dry),
+            h = .5f * g.pod_thickness * wide * (.39f + .61f * plump) * (1 - .12f * dry);
+      float bow = g.pod_bow * len, relief = g.pod_relief * plump, beak = .003f * grow;
+      oval(skin, s, end, across, w, h, bow, g.pod_taper, relief);
+      stalk(end, end + beak * (d - .5f * across), V(0), .00065f * grow, .00009f * grow);
+      record('O', ped + "/pod", ped, t + g.pod_start, s, end, w,
+             {len, across.x, across.y, across.z, w, h, bow, g.pod_taper, relief, grow, dry, plump, beak});
     }
   }
   struct Apex {
@@ -391,32 +413,64 @@ struct Model {
   // Each apex adds an internode, foliage, eligible racemes and laterals, then advances.
   // Apices are evaluated in axis order at an absolute age. The returned word uses tree order.
   void grow() {
-    vector<Apex> apices = {{0, 0, 0, .28f, "origin", V(0)}};
-    for (size_t axis = 0; axis < apices.size(); ++axis) {
+    int nMain = int(g.main_nodes);
+    // Choose distinct axils once. This order cannot depend on the requested day.
+    vector<std::pair<float, int>> candidates;
+    for (int r = 2; r < nMain; r++)
+      candidates.emplace_back(abs(float(r) - g.branch_zone * nMain) + 2.6f * jitter(seed + 65537u * r), r);
+    std::sort(candidates.begin(), candidates.end());
+    vector<int> selected;
+    for (int i = 0; i < int(g.branches); i++)
+      selected.push_back(candidates[i].second);
+    std::sort(selected.begin(), selected.end());
+    float startAz = .28f + piF * jitter(seed + 87);
+    vector<Apex> apices = {{0, 0, 0, startAz, "origin", V(0)}};
+    const float nodeInterval = glm::min(g.node_days, (g.last_drop - 33 - 7 * g.seedling_rate) / (nMain - 3));
+    const float lastBloom = glm::min(g.last_drop - g.pod_start - .76f * g.pod_days - 4,
+                                     124.f - g.pod_start - .76f * g.pod_days - g.plump_days);
+    for (size_t axis = 0; axis < apices.size(); axis++) {
       Apex a = apices[axis];
       int B = a.branch;
+      int n = B ? glm::clamp(int(std::round(g.branch_nodes + 1.9f * jitter(seed + 4131 * B))), 2, 11) : nMain;
+      const float step =
+          B ? glm::min(nodeInterval * g.branch_rate, (g.last_drop - 16 - a.birth) / (n - 1)) : nodeInterval;
       vector<Station> rings;
       vector<int> internodes;
       V previous = up;
-      for (; a.rank < (B ? 6 : 14) && day > a.birth;) {
-        int r = a.rank, key = 1000 * (B + 1) + r * 83 + seed;
+      for (; a.rank < n && day > a.birth;) {
+        int r = a.rank;
+        // Leave room for per-organ offsets without aliasing neighbouring ranks.
+        int key = 10000 + (B * 32 + r) * 4096 + int(mix_bits(seed) & 0x0fffffff);
         float age = day - a.birth;
-        float g = S(0, B ? 16.f : (r < 2 ? 8.f : 14.f + 3.f * S(7, 10, r)), age);
-        if (g < 1e-5f)
+        float grown = S(0, (B ? 1.13f : r < 2 ? .58f : 1 + .18f * S(.55f, .8f, r / float(n))) * g.extension_days, age);
+        if (grown < 1e-5f)
           break;
         string id = "A" + to_string(B) + "." + to_string(r);
-        float rank = r / (B ? 6.f : 14.f);
-        float L = (B ? .063f + .018f * sinf(piF * rank)
-                     : (r == 0   ? .037f
-                        : r == 1 ? .027f
-                                 : .031f + .017f * sinf(piF * rank) + .029f * S(6, 10, r) - .023f * S(11, 13, r)));
-        float theta = B ? a.az + .18f * sinf(1.53f * r) : .51f + r * 3.03f;
-        float angle = B ? .49f * expf(-.53f * r) + .043f : .088f + .064f * jitter(key);
-        V d = safe(up + radial(theta) * angle + radial(a.az + .9f) * .046f + radial(key) * .053f);
-        V end = a.p + L * elong * g * (1 + .104f * jitter(key + 7)) * d;
-        float mature = S(0, 53, age);
-        float radius = (B ? .00235f : .00391f) * (1 - .50f * rank) * (.36f * S(0, 4, age) + .64f * mature);
-
+        float rank = r / float(n);
+        float profile = (1 + g.internode_profile * (rank - .46f));
+        float L = B        ? (.056f + .017f * sinf(piF * rank)) * g.branch_length
+                  : r == 0 ? g.basal_length
+                  : r == 1
+                      ? .027f
+                      : (.039f + .017f * sinf(piF * rank) + .014f * S(.42f, .7f, rank) - .013f * S(.79f, .95f, rank)) *
+                            profile;
+        L *= glm::min(g.internode_scale, 26.f / nMain);
+        if (B) {
+          // Upper axils have less headroom. Use rank, not the current moving attachment height.
+          float available = .074f * (nMain - B - 1) + .115f;
+          L *= glm::min(1.f, available / (n * .068f * g.branch_length));
+        }
+        float phi = a.az + .24f * sinf(1.53f * r) + .17f * jitter(key + 34);
+        float lean =
+            glm::clamp(g.branch_angle * (1 + .16f * jitter(key + 74)) * expf(-g.branch_turn * r) + .035f, .03f, 1.34f);
+        V d = B ? dir(phi, piF / 2 - lean)
+                : safe(up + radial(startAz) * g.lean + radial(startAz + 1.57f) * g.sweep * (2 * rank - 1) +
+                       g.crook * (radial(.51f + r * 3.03f) * (.072f + .063f * jitter(key)) +
+                                  radial(float(key % 911)) * .051f));
+        V end = a.p + L * elong * grown * (1 + .135f * jitter(key + 7)) * d;
+        float mature = S(0, g.thicken_days, age);
+        float radius =
+            g.stem_radius * (B ? g.branch_girth : 1.f) * (1 - g.taper * rank) * (.36f * S(0, 4, age) + .64f * mature);
         if (!r)
           rings.push_back({a.p, radius * 1.09f});
         auto base = rings.back();
@@ -430,9 +484,11 @@ struct Model {
         internodes.push_back(int(modules.size()));
         record('I', id, a.parent, a.birth, a.p, end, radius,
                {float(B), float(r), distance(a.p, end), bend.x, bend.y, bend.z, base.r, rings.back().r});
-        float az = (B ? a.az + 1.12f : .28f) + (r % 2) * piF + .19f * r + .38f * jitter(key + 16);
+        float az = (B ? a.az + 1.12f : startAz) + r * g.divergence + g.azimuth_noise * jitter(key + 16) +
+                   .26f * sinf(1.3f * r + B);
         if (!B && r == 0) {
-          float f = S(0, 4, age) * (1 - S(13, 18, age));
+          float f =
+              g.cotyledon_scale * S(0, 4 * g.seedling_rate, age) * (1 - S(g.cotyledon_drop - 5, g.cotyledon_drop, age));
           for (int i = 0; i < 2 && f > .001f; ++i) {
             V tip = end + dir(a.az + piF * i, 1.36f - 1.75f * S(0, 6, age)) * .021f * f;
 
@@ -447,21 +503,23 @@ struct Model {
         } else {
           float scale = (B ? .85f : 1.f) * (.76f + .32f * sinf(rank * piF));
           foliage(end, az, a.birth + .35f, scale, key, id);
-          if (!B && r >= 2 && r <= 4) {
-            float release = 29 + (r - 2) * 3.75f;
+          if (!B && std::binary_search(selected.begin(), selected.end(), r)) {
+            float release =
+                glm::max(a.birth + 5, glm::min(g.last_drop - 30, g.branch_start + (r - 2) * g.branch_delay));
             if (day > release)
               apices.push_back({r - 1, 0, release, az, id, end});
           }
           if (B || r >= 3) {
-            float t = B ? glm::max(39.f, a.birth + 6.0f) : glm::max(a.birth + 4, 36 + 1.28f * abs(r - 5));
-            if (t <= 60)
-              raceme(end, az - 1.19f, t, key, id);
+            float first =
+                glm::max(a.birth + g.bud_days + 2, g.flower_start + (B ? 3.f : g.flower_step * abs(r - g.flower_rank)));
+            if (first <= glm::min(g.flower_start + g.flower_window, lastBloom))
+              raceme(end, az - 1.19f, first, key, id);
           }
         }
         previous = d;
         a.parent = id;
         a.p = end;
-        a.birth = B ? a.birth + 4.55f : (r == 0 ? 2.1f : r == 1 ? 7.f : a.birth + 4.11f);
+        a.birth = (!B && r < 2) ? (r == 0 ? 2.1f : 7.f) * g.seedling_rate : a.birth + step;
         ++a.rank;
       }
       if (rings.size() > 1) {
@@ -474,7 +532,7 @@ struct Model {
           oval(skin, top.p, tip, side, top.r * .83f, top.r * .37f);
         }
 
-        record('A', a.parent + "/tip", a.parent, axis ? apices[axis].birth : 0, top.p, bud, 0, {a.az, top.r});
+        record('A', a.parent + "/tip", a.parent, modules[internodes.back()].values[0], top.p, bud, 0, {a.az, top.r});
         tube(rings, 12, 135 + int(axis), internodes);
       }
     }

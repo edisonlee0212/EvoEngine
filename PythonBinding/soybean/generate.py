@@ -8,18 +8,7 @@ from time import perf_counter
 import numpy as np
 
 import soybean
-
-
-def lstring(sample):
-    """Write the derived word with float32 parameters and no padding."""
-    rows = iter(zip(sample["parameters"], sample["counts"]))
-    pieces = []
-    for symbol in sample["word"]:
-        pieces.append(symbol)
-        if symbol not in "[]":
-            values, count = next(rows)
-            pieces.append("(" + ",".join(format(x, ".9g") for x in values[:count]) + ")")
-    return "".join(pieces)
+from sequence import lstring
 
 
 def main():
@@ -28,6 +17,7 @@ def main():
     parser.add_argument("--seed", type=int, default=251, help="First plant seed")
     parser.add_argument("--count", type=int, default=1, help="Number of consecutive seeds")
     parser.add_argument("--points", type=int, default=4096)
+    parser.add_argument("--diversity", type=float, default=1.0)
     parser.add_argument("--coarse", action="store_true")
     parser.add_argument("--out", type=Path, help="New directory for one NPZ per plant. Omit to time only.")
     args = parser.parse_args()
@@ -35,11 +25,14 @@ def main():
         parser.error("Use a positive count with every seed in [0, 1000000].")
     if not 2.5 <= args.day <= 125 or not 0 <= args.points <= 10_000_000:
         parser.error("Check day [2.5, 125] and point count [0, 10000000].")
+    if not 0 <= args.diversity <= 3:
+        parser.error("Use diversity in [0, 3].")
     if args.out:
         args.out.mkdir(parents=True, exist_ok=False)
     start = perf_counter()
     for seed in range(args.seed, args.seed + args.count):
-        recipe = dict(day=args.day, seed=seed, points=args.points, sample_seed=seed, coarse=args.coarse)
+        recipe = dict(day=args.day, seed=seed, points=args.points, sample_seed=seed, coarse=args.coarse,
+                      diversity=args.diversity)
         sample = soybean.generate(**recipe)
         if args.out:
             np.savez(
@@ -47,6 +40,8 @@ def main():
                 **sample,
                 lstring=lstring(sample),
                 recipe=json.dumps(recipe),
+                traits=json.dumps(soybean.sample_traits(seed, args.diversity)),
+                format_version=2,
                 parameter_names=json.dumps(soybean.parameter_names),
             )
     elapsed = perf_counter() - start

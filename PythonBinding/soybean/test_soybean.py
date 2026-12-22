@@ -6,31 +6,72 @@ import unittest
 import numpy as np
 
 import soybean
-from generate import lstring
+import sequence
 
 
 class SoybeanTests(unittest.TestCase):
-    def test_reference_stages(self):
-        # Measurements from the DN251 shoot generator at detail 0.
-        for day, modules, vertices, leaves, pods, beans in [
-            (2.5, 15, 2258, 2, 0, 0),
-            (37.7, 211, 66688, 36, 0, 0),
-            (63, 654, 211266, 90, 74, 124),
-            (88, 702, 209844, 84, 75, 202),
-            (123, 478, 185316, 0, 75, 202),
-        ]:
-            with self.subTest(day=day):
-                s = soybean.generate(day, points=0, mesh=True)
-                self.assertEqual(len(s["ids"]), modules)
-                self.assertEqual(len(s["vertices"]), vertices)
-                self.assertEqual([s["symbols"].count(c) for c in "LOB"], [leaves, pods, beans])
-                self.assertEqual(s["points"].shape, (0, 3))
-                self.assertTrue(np.isfinite(s["vertices"]).all())
-        np.testing.assert_allclose(s["parameters"][0, 4:7], [0.006809253, 0.03580726, 0.005275892], atol=1e-7)
+    def test_population(self):
+        self.assertEqual(len(soybean.population), 77)
+        seeds = list(range(142, 190))
+        settings = [soybean.sample_traits(s) for s in seeds]
+        self.assertGreater(len(set(t["main_nodes"] for t in settings)), 5)
+        self.assertGreater(len(set(t["branches"] for t in settings)), 4)
+        for name, spec in soybean.population.items():
+            values = np.array([s[name] for s in settings])
+            self.assertTrue(((values >= spec["low"]) & (values <= spec["high"])).all(), name)
+            self.assertGreater(np.std(values), 0, name)
+            if spec["unit"] == "count":
+                np.testing.assert_array_equal(values, np.rint(values))
+        self.assertEqual(soybean.sample_traits(seeds[0]), settings[0])
+        self.assertEqual(soybean.sample_traits(25, 0)["main_nodes"], 15)
+        with self.assertRaises(ValueError):
+            soybean.sample_traits(251, overrides={"unknown": 1})
+        with self.assertRaises(ValueError):
+            soybean.sample_traits(251, overrides={"main_nodes": 12.5})
+
+    def test_one_pod_module(self):
+        self.assertNotIn("B", soybean.parameter_names)
+        self.assertNotIn("seed_count", soybean.parameter_names["O"])
+        for k in [251, 318, 4900]:
+            s = soybean.generate(125, k, mesh=True, points=2048)
+            self.assertNotIn("L", s["symbols"])
+            self.assertNotIn("B", s["symbols"])
+            self.assertIn("O", s["symbols"])
+            self.assertFalse(any("/seed" in name for name in s["ids"]))
+            parents = set(s["parents"])
+            for i, symbol in enumerate(s["symbols"]):
+                if symbol == "O":
+                    self.assertNotIn(i, parents)
+                    self.assertEqual(s["symbols"][s["parents"][i]], "D")
+                    self.assertGreater(s["parameters"][i, 8], 0)
+            self.assertIn("O", {s["symbols"][i] for i in s["point_module"]})
+
+    def test_time_series(self):
+        ages = [2.5, 13, 26.5, 35, 42, 55, 75, 99.5, 125]
+        x = sequence.generate(251, ages, coarse=True, points=128)
+        self.assertTrue(np.take_along_axis(x["active"], x["point_track"], axis=1).all())
+        for t, day in enumerate(ages):
+            s = sequence.frame(x, t)
+            direct = soybean.generate(day, seed=251, sample_seed=int(x["sample_seed"][t]), coarse=True, points=128)
+            for key in direct:
+                np.testing.assert_array_equal(direct[key], s[key])
+        self.assertTrue(np.any(x["active"][:-1] & ~x["active"][1:]))
+        self.assertTrue(np.any(x["active"][1:] & ~x["active"][:-1]))
+
+    def test_overrides(self):
+        fixed = soybean.sample_traits(720)
+        direct = soybean.generate(63, 720)
+        replay = soybean.generate(63, 720, diversity=0, overrides=fixed)
+        for k, v in direct.items():
+            np.testing.assert_array_equal(v, replay[k])
+        for n in [0, 8]:
+            sample = soybean.generate(125, seed=251, overrides={"branches": n, "main_nodes": 10}, points=0)
+            self.assertEqual(sample["symbols"].count("A"), n + 1)
+            self.assertEqual(sum(i.startswith("A0.") and "/" not in i for i in sample["ids"]), 10)
 
     def test_word_and_parameters_round_trip(self):
         seen = set()
-        for day in (10, 42, 88):
+        for day in (10, 35, 42, 48, 88):
             s = soybean.generate(day, 318, coarse=True)
             self.assertEqual(len(set(s["ids"])), len(s["symbols"]))
             self.assertEqual(s["word"].replace("[", "").replace("]", ""), s["symbols"])
@@ -46,7 +87,7 @@ class SoybeanTests(unittest.TestCase):
                     current = len(parents) - 1
             self.assertFalse(stack)
             np.testing.assert_array_equal(s["parents"], parents)
-            pairs = re.findall(r"([A-Z])\(([^)]*)\)", lstring(s))
+            pairs = re.findall(r"([A-Z])\(([^)]*)\)", sequence.lstring(s))
             self.assertEqual(len(pairs), len(s["ids"]))
             for i, (symbol, text) in enumerate(pairs):
                 seen.add(symbol)
@@ -75,8 +116,6 @@ class SoybeanTests(unittest.TestCase):
                 if symbol == "I":
                     n = np.count_nonzero(s["triangle_module"] == i)
                     self.assertIn(n, (216, 226, 236))
-        s = soybean.generate(123, include_beans=True, points=8192)
-        self.assertIn("B", {s["symbols"][i] for i in s["point_module"]})
 
     def test_seed_and_resolution(self):
         a = soybean.generate(63, 251, coarse=True)
@@ -96,12 +135,14 @@ class SoybeanTests(unittest.TestCase):
         leaf = a["symbols"].index("L")
         k = soybean.parameter_names["L"].index("length_m")
         self.assertAlmostEqual(a["parameters"][leaf, k] / 2, b["parameters"][leaf, k])
-        pod = "A0.5/raceme/0"
-        self.assertIn(pod + "/flower", a["ids"])
-        self.assertIn(pod + "/pod", soybean.generate(88)["ids"])
+        for name in set(a["ids"]) & set(b["ids"]):
+            i = a["ids"].index(name)
+            j = b["ids"].index(name)
+            self.assertEqual(a["symbols"][i], b["symbols"][j])
 
     def test_input_bounds(self):
         for kwargs in (dict(day=1), dict(day=np.nan), dict(day=126), dict(day=50, points=-1),
+                       dict(day=33, diversity=np.nan), dict(day=63, overrides={"retention": 2}),
                        dict(day=63, seed=1000001), dict(day=63, axis_scale=0), dict(day=20, lift=np.inf)):
             with self.assertRaises(ValueError):
                 soybean.generate(**kwargs)
