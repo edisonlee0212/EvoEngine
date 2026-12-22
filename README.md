@@ -5,6 +5,8 @@
 
 # EvoEngine
 
+**[Generate soybean training data](PythonBinding/soybean/README.md)** with a CPU-only Python call. Each point cloud comes with matching symbols and numeric organ parameters.
+
 [![Windows RelWithDebInfo](https://github.com/edisonlee0212/EvoEngine/actions/workflows/Windows-RelWithDebInfo.yml/badge.svg?branch=dev)](https://github.com/edisonlee0212/EvoEngine/actions/workflows/Windows-RelWithDebInfo.yml)
 [![Windows Debug](https://github.com/edisonlee0212/EvoEngine/actions/workflows/Windows-Debug.yml/badge.svg?branch=dev)](https://github.com/edisonlee0212/EvoEngine/actions/workflows/Windows-Debug.yml)
 [![Linux RelWithDebInfo](https://github.com/edisonlee0212/EvoEngine/actions/workflows/Linux-RelWithDebInfo.yml/badge.svg?branch=dev)](https://github.com/edisonlee0212/EvoEngine/actions/workflows/Linux-RelWithDebInfo.yml)
