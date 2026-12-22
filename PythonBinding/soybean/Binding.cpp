@@ -3,6 +3,9 @@
 #include <pybind11/stl.h>
 
 #include <array>
+#include <charconv>
+#include <limits>
+#include <numeric>
 #include <random>
 #include <unordered_map>
 
@@ -58,6 +61,176 @@ struct Word {
   }
 };
 
+inline void check_points(int points) {
+  if (points < 0 || points > 10000000)
+    throw py::value_error("points must be in [0, 10000000]");
+}
+
+struct Face {
+  V a, b, c;
+  int row, index;
+};
+
+template <typename Select>
+void sample_points(unsigned sample_seed, int count, float* xyz, int* labels, int* triangles, double total,
+                   Select select) {
+  std::mt19937 rng(sample_seed);
+  auto uniform = [&]() {
+    return double(rng()) / 4294967296.;
+  };
+  for (int i = 0; i < count; ++i) {
+    const double target = uniform() * total;
+    const auto face = select(target);
+    float u = std::sqrt(float(uniform())), v = float(uniform());
+    V p = mix(face.a, mix(face.b, face.c, v), u);
+    xyz[3 * i] = p.x;
+    xyz[3 * i + 1] = p.y;
+    xyz[3 * i + 2] = p.z;
+    labels[i] = face.row;
+    if (triangles)
+      triangles[i] = face.index;
+  }
+}
+
+// Snapshot one generated surface. Face order in the mesh differs from the L-string:
+// leaf, skin and petal faces are stored separately and axes share node rings.
+class PrefixRenderer {
+  string word;
+  vector<vector<float>> parameters;
+  vector<V> vertices;
+  vector<glm::ivec3> triangles;
+  vector<int> owners, by_row, offsets;
+  vector<double> original_area, prefix_area;
+
+  size_t prefix_rows(const string& prefix) const {
+    const bool numeric = prefix.find('(') != string::npos;
+    size_t pos = 0, rows = 0;
+    const char* p = prefix.data();
+    const char* end = p + prefix.size();
+    while (p != end) {
+      if (pos == word.size() || *p != word[pos++])
+        throw py::value_error("Expected a prefix of this plant's bracketed word");
+      const char token = *p++;
+      if (token == '[' || token == ']')
+        continue;
+      const auto& values = parameters[rows++];
+      if (!numeric)
+        continue;
+      if (p == end || *p++ != '(')
+        throw py::value_error("Each module needs a complete parameter list");
+      for (size_t i = 0; i < values.size(); ++i) {
+        float value;
+        auto r = std::from_chars(p, end, value);
+        if (r.ec != std::errc{} || r.ptr == end || *r.ptr != (i + 1 == values.size() ? ')' : ','))
+          throw py::value_error("Incomplete or invalid module parameters");
+        if (value != values[i])
+          throw py::value_error("Parameters do not match this plant");
+        p = r.ptr + 1;
+      }
+    }
+    return rows;
+  }
+
+ public:
+  explicit PrefixRenderer(const py::dict& plant) {
+    if (!plant.contains("vertices") || !plant.contains("triangles") || !plant.contains("triangle_module"))
+      throw py::value_error("Generate the reference plant with mesh=True");
+    word = plant["word"].cast<string>();
+    const auto values = plant["parameters"].cast<py::array_t<float>>();
+    const auto v = plant["vertices"].cast<py::array_t<float>>();
+    const auto f = plant["triangles"].cast<py::array_t<int>>();
+    const auto ids = plant["triangle_module"].cast<py::array_t<int>>();
+    if (values.ndim() != 2 || v.ndim() != 2 || v.shape(1) != 3 || f.ndim() != 2 || f.shape(1) != 3 || ids.ndim() != 1 ||
+        ids.size() != f.shape(0) || ids.size() > std::numeric_limits<int>::max())
+      throw py::value_error("Invalid plant array dimensions");
+    for (char token : word) {
+      if (token == '[' || token == ']')
+        continue;
+      auto it = fields.find(token);
+      if (it == fields.end() || parameters.size() >= size_t(values.shape(0)))
+        throw py::value_error("Invalid plant word");
+      const size_t width = common.size() + it->second.size();
+      if (width > size_t(values.shape(1)))
+        throw py::value_error("Missing parameter columns");
+      const auto row = parameters.size();
+      auto& dst = parameters.emplace_back(width);
+      for (size_t j = 0; j < width; ++j)
+        dst[j] = values.at(row, j);
+    }
+    if (parameters.size() != size_t(values.shape(0)))
+      throw py::value_error("Parameter rows do not match the word");
+
+    const auto coords = v.unchecked<2>();
+    const auto faces = f.unchecked<2>();
+    const auto rows = ids.unchecked<1>();
+    vertices.reserve(v.shape(0));
+    for (py::ssize_t i = 0; i < v.shape(0); ++i)
+      vertices.emplace_back(coords(i, 0), coords(i, 1), coords(i, 2));
+    const int n = int(ids.size());
+    triangles.reserve(n);
+    owners.reserve(n);
+    offsets.resize(parameters.size() + 1);
+    for (int i = 0; i < n; ++i) {
+      const int row = rows(i);
+      const glm::ivec3 t(faces(i, 0), faces(i, 1), faces(i, 2));
+      if (row < 0 || size_t(row) >= parameters.size() || std::min({t.x, t.y, t.z}) < 0 ||
+          size_t(std::max({t.x, t.y, t.z})) >= vertices.size())
+        throw py::value_error("Invalid triangle or module index");
+      triangles.push_back(t);
+      owners.push_back(row);
+      ++offsets[row + 1];
+    }
+    // Counting sort once. The first k organs then occupy one contiguous range.
+    py::gil_scoped_release release;
+    std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+    auto next = offsets;
+    by_row.resize(n);
+    original_area.resize(n);
+    prefix_area.resize(n);
+    double total = 0;
+    for (int i = 0; i < n; ++i) {
+      const auto t = triangles[i];
+      const double area = length(cross(vertices[t.y] - vertices[t.x], vertices[t.z] - vertices[t.x]));
+      total += area;
+      original_area[i] = total;
+      const int j = next[owners[i]]++;
+      by_row[j] = i;
+      prefix_area[j] = area;
+    }
+    std::partial_sum(prefix_area.begin(), prefix_area.end(), prefix_area.begin());
+    if (!(total > 0) || !std::isfinite(total))
+      throw std::invalid_argument("No finite plant surface");
+  }
+
+  py::dict render(const string& prefix, int points, unsigned sample_seed) const {
+    check_points(points);
+    const size_t rows = prefix_rows(prefix);
+    if (rows == 0)
+      points = 0;
+    py::array_t<float> xyz({points, 3});
+    py::array_t<int> labels(points), faces(points);
+    if (points) {
+      // Preserve the original face order for exact full-word replay with the same seed.
+      const bool full = rows == parameters.size();
+      const auto& area = full ? original_area : prefix_area;
+      const auto end = area.begin() + offsets[rows];
+      if (end == area.begin() || *(end - 1) <= 0)
+        throw py::value_error("Prefix has no surface");
+      auto* data = xyz.mutable_data();
+      auto* ids = labels.mutable_data();
+      auto* tri = faces.mutable_data();
+      py::gil_scoped_release release;
+      sample_points(sample_seed, points, data, ids, tri, *(end - 1), [&](double target) {
+        const int j = int(std::upper_bound(area.begin(), end, target) - area.begin());
+        const int i = full ? j : by_row[j];
+        const auto t = triangles[i];
+        return Face{vertices[t.x], vertices[t.y], vertices[t.z], owners[i], i};
+      });
+    }
+    return py::dict(py::arg("points") = xyz, py::arg("point_module") = labels, py::arg("point_triangle") = faces);
+  }
+};
+
 using Surfaces = std::array<const Surface*, 3>;
 
 void sample(const Surfaces& surfaces, const Word& word, unsigned sample_seed, int count, float* xyz, int* labels,
@@ -80,27 +253,15 @@ void sample(const Surfaces& surfaces, const Word& word, unsigned sample_seed, in
   }
   if (!(total > 0) || !std::isfinite(total))
     throw std::runtime_error("No finite shoot surface");
-  std::mt19937 rng(sample_seed);
-  auto uniform = [&]() {
-    return double(rng()) / 4294967296.;
-  };
-  for (int i = 0; i < count; ++i) {
-    const double target = uniform() * total;
+  sample_points(sample_seed, count, xyz, labels, triangles, total, [&](double target) {
     size_t n = 0;
     while (cdf[n].empty() || target >= cdf[n].back())
       ++n;
     const auto& s = *surfaces[n];
     const auto j = std::upper_bound(cdf[n].begin(), cdf[n].end(), target) - cdf[n].begin();
     const auto t = s.f[j];
-    float u = std::sqrt(float(uniform())), v = float(uniform());
-    V p = mix(s.v[t.x], mix(s.v[t.y], s.v[t.z], v), u);
-    xyz[3 * i] = p.x;
-    xyz[3 * i + 1] = p.y;
-    xyz[3 * i + 2] = p.z;
-    labels[i] = word.row[s.owner[j]];
-    if (triangles)
-      triangles[i] = offset[n] + int(j);
-  }
+    return Face{s.v[t.x], s.v[t.y], s.v[t.z], word.row[s.owner[j]], offset[n] + int(j)};
+  });
 }
 
 // Keep the indexed mesh optional. Online training needs only the sampled rows.
@@ -136,8 +297,7 @@ py::dict generate(float day, unsigned seed, int points, unsigned sample_seed, bo
     throw py::value_error("day must be in [2.5, 125]");
   if (seed > 1000000)
     throw py::value_error("seed must be in [0, 1000000]");
-  if (points < 0 || points > 10000000)
-    throw py::value_error("points must be in [0, 10000000]");
+  check_points(points);
   for (float x : {axis_scale, petiole_scale, blade_scale})
     if (!(x > 0 && x <= 10))
       throw py::value_error("shape scales must be in (0, 10]");
@@ -224,6 +384,18 @@ PYBIND11_MODULE(soybean, m) {
         return soybean::values(soybean::draw(seed, diversity, overrides));
       },
       py::arg("seed"), py::arg("diversity") = 1., py::arg("overrides") = soybean::Settings{});
+  using soybean::PrefixRenderer;
+  py::class_<PrefixRenderer>(m, "PrefixRenderer", "Prepare a generated mesh once for repeated prefix sampling.")
+      .def(py::init<const py::dict&>(), py::arg("plant"))
+      .def("__call__", &PrefixRenderer::render, "Sample a word or parameterized prefix, including open branches.",
+           py::arg("prefix"), py::kw_only(), py::arg("points") = 4096, py::arg("sample_seed") = 0);
+  m.def(
+      "render_prefix",
+      [](const py::dict& plant, const std::string& prefix, int points, unsigned sample_seed) {
+        return PrefixRenderer(plant).render(prefix, points, sample_seed);
+      },
+      "Sample only the organs of a prefix of a plant generated with mesh=True.", py::arg("plant"), py::arg("prefix"),
+      py::kw_only(), py::arg("points") = 4096, py::arg("sample_seed") = 0);
   m.def("generate", &soybean::generate, "Grow a single shoot at an absolute model day. Lengths in metres, Y up.",
         py::arg("day"), py::arg("seed") = 251, py::kw_only(), py::arg("points") = 4096, py::arg("sample_seed") = 0,
         py::arg("coarse") = false, py::arg("diversity") = 1., py::arg("overrides") = soybean::Settings{},

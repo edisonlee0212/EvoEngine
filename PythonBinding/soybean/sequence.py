@@ -30,6 +30,20 @@ def frame(data, t):
     )
 
 
+def prefix_renderer(data, t):
+    """Recreate a saved frame's mesh once for symbol-by-symbol training."""
+    import soybean
+    settings = json.loads(str(data["settings"]))
+    settings.update(points=0, mesh=True)
+    plant = soybean.generate(float(data["day"][t]), int(data["seed"]), **settings)
+    order = data["track_order"][t]
+    tracks = order[order >= 0]
+    if (plant["word"] != str(data["word"][t]) or plant["ids"] != data["ids"][tracks].tolist()
+            or not np.allclose(plant["parameters"], data["parameters"][t, tracks], rtol=1e-5, atol=1e-6)):
+        raise ValueError("Saved frame does not match this generator and its settings.")
+    return soybean.PrefixRenderer(plant)
+
+
 def lstring(sample):
     """Format just one frame's L-string with round-trippable float32 parameters."""
     rows = iter(zip(sample["parameters"], sample["counts"]))

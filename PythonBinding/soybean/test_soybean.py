@@ -10,6 +10,79 @@ import sequence
 
 
 class SoybeanTests(unittest.TestCase):
+    def test_all_prefixes(self):
+        for day, seed, coarse in [(2.5, 5239, False), (43, 5239, True), (125, 318, False)]:
+            plant = soybean.generate(day, seed, coarse=coarse, points=64, sample_seed=27, mesh=True)
+            render = soybean.PrefixRenderer(plant)
+            word = plant["word"]
+            rows = 0
+            prev = render("", points=64, sample_seed=27)
+            self.assertEqual(prev["points"].shape, (0, 3))
+            self.assertEqual(prev["point_module"].shape, (0,))
+            for k, token in enumerate(word, 1):
+                rows += token not in "[]"
+                cloud = render(word[:k], points=64, sample_seed=27)
+                self.assertEqual(cloud["points"].shape, (64, 3))
+                owners = cloud["point_module"]
+                self.assertTrue(((0 <= owners) & (owners < rows)).all())
+                faces = cloud["point_triangle"]
+                self.assertTrue(np.array_equal(plant["triangle_module"][faces], owners))
+                corners = plant["vertices"][plant["triangles"][faces]]
+                self.assertTrue((cloud["points"] >= corners.min(axis=1) - 1e-6).all())
+                self.assertTrue((cloud["points"] <= corners.max(axis=1) + 1e-6).all())
+                if token in "[]":
+                    self.assertTrue(np.array_equal(cloud["points"], prev["points"]))
+                prev = cloud
+            for key in prev:
+                np.testing.assert_array_equal(prev[key], plant[key])
+
+    def test_prefix_parameters(self):
+        plant = soybean.generate(45, seed=251, points=0, mesh=True)
+        render = soybean.PrefixRenderer(plant)
+        word = plant["word"]
+        encoded = sequence.lstring(plant)
+        end = word.index("L") + 1
+        partial = encoded[:encoded.index(")", encoded.index("L(")) + 1]
+        plain = soybean.render_prefix(plant, word[:end], points=512)
+        for prefix, reference in [(partial, plain), (encoded, render(word, points=512))]:
+            actual = render(prefix, points=512)
+            for key in actual:
+                np.testing.assert_array_equal(actual[key], reference[key])
+        self.assertEqual(render("I", points=0)["points"].shape, (0, 3))
+        self.assertFalse(np.array_equal(render("I")["points"], render("I", sample_seed=9)["points"]))
+        for bad in ["B", "I]", word + "I", "I(", "I(0)", partial[:-1], partial.replace("I(0,", "I(1,", 1)]:
+            with self.assertRaises(ValueError):
+                render(bad)
+        with self.assertRaises(ValueError):
+            render("I", points=-1)
+        with self.assertRaises(ValueError):
+            soybean.PrefixRenderer(soybean.generate(10))
+        for field in ("triangles", "triangle_module"):
+            bad = plant[field].copy()
+            bad[0] = -1
+            with self.assertRaises(ValueError):
+                soybean.PrefixRenderer({**plant, field: bad})
+
+    def test_prefix_area_and_replay(self):
+        x = sequence.generate(5239, [10, 45], points=256, coarse=True, overrides={"branches": 0})
+        render = sequence.prefix_renderer(x, 1)
+        state = sequence.frame(x, 1)
+        full = render(state["word"], points=256, sample_seed=int(x["sample_seed"][1]))
+        for key in ("points", "point_module"):
+            np.testing.assert_array_equal(full[key], state[key])
+        x["parameters"][1, 0, 0] += 1
+        with self.assertRaises(ValueError):
+            sequence.prefix_renderer(x, 1)
+
+        # A partial cloud is a fresh area-weighted sample, even with no source points.
+        plant = soybean.generate(10, 5239, mesh=True, points=0)
+        tri = plant["vertices"][plant["triangles"]]
+        area = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+        weights = np.bincount(plant["triangle_module"], area)[:3]
+        cloud = soybean.render_prefix(plant, plant["word"][:plant["word"].index("I", 1)], points=30000)
+        actual = np.bincount(cloud["point_module"], minlength=3) / 30000
+        np.testing.assert_allclose(actual, weights / weights.sum(), atol=0.012)
+
     def test_population(self):
         self.assertEqual(len(soybean.population), 77)
         seeds = list(range(142, 190))

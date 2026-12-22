@@ -70,6 +70,46 @@ All modules begin with birth day, base XYZ, tip XYZ and the legacy representativ
 | R, D, F | Raceme, pedicel with sepals and flower. Insertion, slot, retention and flower opening. |
 | O | Pod attached to a pedicel. Chord length, across direction, half width, half thickness, bow, taper, relief, growth, drying, plumpness and beak length. |
 
+## Render a prefix for next-symbol training
+
+Prepare a reference plant once at a fixed age. Use its bracketed `word` to choose which organs to include. The renderer samples the original triangles for those organs by surface area. You can set `points=0` during generation if you only need prefix clouds.
+
+```python
+import soybean
+
+plant = soybean.generate(45, seed=5239, mesh=True, points=0)
+word = plant["word"]
+prefix = word[:word.index("L") + 1]  # through the first blade, with branches still open
+cloud = soybean.render_prefix(plant, prefix, points=4096, sample_seed=7)
+xyz = cloud["points"]
+```
+
+For repeated calls, prepare the mesh once and reuse the callable. Prefixes can be requested in any order.
+
+```python
+render = soybean.PrefixRenderer(plant)
+for k, next_token in enumerate(word):
+    partial = render(word[:k], points=4096, sample_seed=7)
+    # Train on partial["points"] with next_token as the target.
+```
+
+- Cut after any letter or bracket in `word`. Brackets do not add points or consume parameter rows. An empty prefix returns an empty `(0, 3)` cloud. Nonempty prefixes return the requested number of points, even if the original sample had none on those organs.
+- The result also contains `point_module` and `point_triangle`, indexed into the original plant. Using the full word with the original point count and sampling seed reproduces the original cloud. Partial calls resample and do not preserve point indices.
+- Parameterized text from `sequence.lstring` also works. Cut after a complete `)` or bracket. The renderer checks symbols, brackets and supplied float32 values against the reference. A mismatch raises `ValueError`. Use plain word slices in the training loop to avoid parsing numbers repeatedly.
+- This API builds targets for prefixes of a known plant. It does not synthesize a different plant from edited parameters or a guessed continuation.
+
+For a saved trajectory, use the current `sequence.py` and compiled extension to recreate the reference mesh at one step. No dataset conversion is needed.
+
+```python
+import sequence
+
+data = sequence.load("build/trajectories/plant_251.npz")
+t = 80
+render = sequence.prefix_renderer(data, t)
+prefix = str(data["word"][t])[:12]
+xyz = render(prefix)["points"]
+```
+
 ## Control population diversity
 
 Keep `seed` (0 to 1,000,000), settings and build fixed across ages. Change `sample_seed` to resample the same surface. Split training and validation by plant seed to keep one plant's ages together.
@@ -117,4 +157,4 @@ Read the saved files with NumPy and `sequence.load(path)`. Only generation needs
 - `track_order[t]` lists active track indices in word order, padded with -1. `point_track[t]` maps points to track indices. Individual points are resampled over time. `sequence.frame` converts track indices to active row numbers.
 - The JSON strings `settings`, `traits` and `parameter_names` document the inputs and schema. The traits include future development. Keep them and future track information out of the input for prediction from a single scan.
 
-The word describes active shoot organs. It omits roots, shed organs, surface hairs and materials. [Model.hpp](Model.hpp) grows the axes, foliage, flowers and pods. The API produces a state and does not interpret arbitrary predicted words. These synthetic priors do not establish predictive accuracy.
+The word describes active shoot organs. It omits roots, shed organs, surface hairs and materials. [Model.hpp](Model.hpp) grows the axes, foliage, flowers and pods. These synthetic priors do not establish predictive accuracy.
