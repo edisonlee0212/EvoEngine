@@ -36,6 +36,16 @@ docs/*
 !docs/
 !docs/*.md
 
+# Keep research notes local. New experiments go under docs/research/.
+/docs/gopro-sky-index.md
+/docs/sorghum-field-par-data.md
+/docs/soybean-hdr-rerun.md
+/docs/tau-diurnal-current-engine.md
+/docs/parbar-drone-point-clouds.md
+/docs/parbar-field-research-log.md
+/docs/parbar-geometry-parameters.md
+/docs/tau-ray-tracer-review.md
+
 #3rdParty
 3rdParty
 

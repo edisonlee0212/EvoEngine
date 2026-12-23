@@ -44,10 +44,10 @@ individual overrides. The snapshot exposes all 31 cloud settings, including `cov
 The setter uses the engine's range limits and normalizes the wind direction. Call the getter again
 to read the effective values. These settings belong to the running layer and should be reapplied in a new run.
 
-The [sorghum field PAR data note](sorghum-field-par-data.md) maps the 2021 ceptometer CSVs to plot positions and lists the measurement dates and calibration caveats.
+## PARbar measurements
 
-The [Position-Y PARbar workflow](tau-diurnal-current-engine.md) adds L-system field generation and bar sensor APIs
-under `PyDigitalAgriculture`, using the current CUDA measurement implementation and the collaborator's scene layout.
+`PyDigitalAgriculture` provides L-system field generation and CUDA bar sensor APIs.
+See [the daily measurement script](../Scripts/run_tau_diurnal.py) for an example.
 
 `GetParbarTopFaceSensorResults(handle, 50)` returns each probe's `cultivar`,
 `sensor_bar_level`, `column`, `position`, `normal`, and raw RGB `energy` (`x/y/z`).
@@ -78,8 +78,8 @@ For example, start 315 and width 90 represent a circular interval centered
 on 0 degrees with limits -45 to +45. The start and width are clamped to
 0-360 degrees when loaded; random mode with width 0 also produces a fixed angle.
 
-The matched-scene [soybean HDR rerun](soybean-hdr-rerun.md) documents selecting a Scene HDR through
-`ConfigureCurrentSceneCudaEnvironmentMapForCapture` while reusing the original plant library and experimental cases.
+Use `ConfigureCurrentSceneCudaEnvironmentMapForCapture` to light the current scene
+with an HDR environment map while keeping the plant geometry unchanged.
 
 ## Measured BTF materials on L-system sorghum leaves
 
