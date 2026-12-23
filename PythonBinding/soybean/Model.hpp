@@ -93,29 +93,10 @@ struct Station {
   V p;
   float r;
 };
-struct Model {
-  float day;
-  unsigned seed;
-  float elong, spread, bladeSize, lift;
+// Shared surface equations for developmental growth and direct interpretation.
+struct Geometry {
   bool coarse;
-  Traits g;
-  Surface skin, leaf, petals;
-  vector<Module> modules;
-
-  void record(char symbol, const string& id, const string& parent, float birth, V p, V q, float r,
-              std::initializer_list<float> extra) {
-    if (fields.at(symbol).size() != extra.size())
-      throw std::logic_error("Inconsistent module width");
-    const int index = int(modules.size());
-    modules.push_back({symbol, id, parent, {birth, p.x, p.y, p.z, q.x, q.y, q.z, r}});
-    auto& values = modules.back().values;
-    values.insert(values.end(), extra);
-    // Close all faces emitted since the previous module (e.g. a pedicel includes its sepals).
-    skin.finish(index);
-    leaf.finish(index);
-    petals.finish(index);
-  }
-
+  Surface skin;
   // An axis shares its ring at a node. Give each strip to the internode that grew it.
   static constexpr int axisSteps = 9;
   void tube(const vector<Station>& path, int sides, int key, const vector<int>& axis = {}) {
@@ -149,6 +130,7 @@ struct Model {
       return;
     vector<Station> v;
     const int intervals = coarse ? 4 : 8;
+    v.reserve(intervals + 1);
     for (int i = 0; i <= intervals; i++) {
       float u = float(i) / intervals;
       v.push_back(
@@ -163,6 +145,15 @@ struct Model {
     V d = safe(q - p), z = safe(cross(d, across)), x = safe(cross(z, d));
     int N = coarse ? (taper ? 9 : 4) : (taper ? 48 : 12);
     int M = coarse ? (taper ? 8 : 5) : (taper ? 24 : 12);
+    // All cross sections use the same angles and pod seam.
+    struct Sample {
+      float co, si, seam;
+    };
+    Sample ring[24];
+    for (int k = 0; k < M; k++) {
+      const float phi = k * 2 * piF / M, co = cosf(phi);
+      ring[k] = {co, sinf(phi), taper ? powf(abs(co), 36) : 0};
+    }
     for (int j = 0; j <= N; j++) {
       float u = j / float(N), theta = piF * u;
       float envelope = powf(glm::max(.00001f, sinf(theta)), taper ? taper : .64f);
@@ -172,9 +163,7 @@ struct Model {
       V center = mix(p, q, u) + x * (bow * sinf(theta));
       unsigned offset = (unsigned)m.v.size();
       for (int k = 0; k < M; k++) {
-        float phi = k * 2 * piF / M, co = cosf(phi), si = sinf(phi);
-
-        float seam = taper ? powf(abs(co), 36) : 0;
+        const auto [co, si, seam] = ring[k];
         m.v.push_back(center + x * (a * co * (1 + .06f * seam)) + z * (b * si));
       }
       if (j)
@@ -185,18 +174,58 @@ struct Model {
     }
   }
 
-  void lamina(V base, float az, float pitch, float len, float width, float open, float old, int id, const string& label,
-              const string& parent, float birth, bool simple) {
-    if (len < 1e-5f)
-      return;
+  void extend(vector<Station>& rings, V start, V end, V bend, float r0, float r1) {
+    for (int k = 1; k <= axisSteps; k++) {
+      float u = float(k) / axisSteps;
+      V x = mix(start, end, u) + distance(start, end) * u * (1 - u) * bend;
+      float swell = 1 + .16f * powf(u, 10);
+      rings.push_back({x, mix(r0, r1, u) * swell});
+    }
+  }
+  void bud_surface(Station top, V previous, V bud, float az) {
+    oval(skin, top.p - previous * .55f * top.r, bud, radial(az), top.r, top.r);
+    for (int sign : {-1, 1}) {
+      V side = radial(az + 1.57f);
+      V tip = top.p + top.r * (previous * 3.4f + radial(az) * float(sign) * .87f);
+      oval(skin, top.p, tip, side, top.r * .83f, top.r * .37f);
+    }
+  }
+  void sepals(V s, float a, V side, float size) {
+    for (int k = -1; k < 2; k++) {
+      V sep = s + (.002f * dir(a, .15f) + .0014f * k * side + .0012f * (k ? -.5f : 1.f) * up) * size;
+      oval(skin, s - .0007f * size * dir(a, 0), sep, side, .00086f * size, .00049f * size);
+    }
+  }
+  void flower_surface(Surface& petals, V s, V top, V front, V side, float flower, float open) {
+    // Cupped, notched standard petal, with a pale throat and nectar guides.
+    const int stride = coarse ? 6 : 1;
+    for (int k = 0; k <= 18; k += stride) {
+      float u = k / 18.f;
+      unsigned start = unsigned(petals.v.size());
+      const float half = .0042f * (.34f + .66f * open) * flower;
+      const float width = half * powf(glm::max(.0001f, sinf(piF * u)), .59f) * (.52f + .89f * u);
+      for (int l = 0; l <= 24; l += stride) {
+        float v = (l - 12) / 12.f;
+        V pt = mix(s, top, u) + side * v * width + front * (.0013f * flower * sinf(piF * u) + .40f * width * v * v) -
+               up * (.0005f * flower * powf(u, 5) * expf(-18 * v * v));
+
+        petals.v.push_back(pt);
+      }
+      const unsigned columns = 24 / stride + 1;
+      if (k)
+        petals.bridge(start - columns, columns, false);
+    }
+    for (float sign : {-1.f, 1.f}) {
+      V forward = front * (.0052f * flower);
+      oval(petals, s, s + forward + side * sign * .0025f * open * flower, up, .00163f * flower, .00058f * flower);
+      oval(petals, s, s + forward * .93f + flower * (side * sign * .00034f - up * .00047f), up, .00114f * flower,
+           .00062f * flower, -.00067f * flower);
+    }
+  }
+  V blade_surface(Surface& leaf, V base, float az, float pitch, float len, float width, float open, float phase,
+                  float twist, float roll, float sag, float fold, float turnNoise, float sideNoise, bool simple,
+                  float ripple, float& floorY) {
     constexpr int N = 16, M = 10;
-    float turnNoise = g.leaf_turn + .21f * jitter(id + 2), sideNoise = g.leaf_asym + .07f * jitter(id + 4);
-    float phase = jitter(id) * piF, twist = g.leaf_twist + .30f * jitter(id + 1),
-          roll = g.leaf_roll + .28f * jitter(id + 7);
-    float sag = (g.leaf_sag * (1 + .39f * jitter(id + 3)) + old * .34f) * open;
-    float fold = (1 - open) * 1.09f + g.leaf_fold * (1 + .32f * jitter(id + 6));
-    const size_t startV = leaf.v.size(), startF = leaf.f.size();
-    float floorY = base.y;
     V mid = base;
     auto tangent = [&](float u) {
       return dir(az + u * turnNoise, pitch - sag * (u + .55f * u * u) + .067f * sinf(6 * u));
@@ -216,8 +245,7 @@ struct Model {
         float v = 2.f * j / M - 1, y = abs(v);
         float r = .5f * width * profile * v * (1 + v * sideNoise + .019f * sinf(17 * u + phase + v));
         float ripples = .021f * sinf(29 * u + phase + v * 2) + .011f * sinf(52 * u + v * 6);
-        float h =
-            abs(r) * (sinf(fold) - .27f * open * y * y + g.leaf_ripple * ripples * y + .025f * cosf(43 * u - 4 * y));
+        float h = abs(r) * (sinf(fold) - .27f * open * y * y + ripple * ripples * y + .025f * cosf(43 * u - 4 * y));
         h += width * profile * .006f * sinf(25 * u + phase + 4 * v) * sinf(17 * v) * open;
         V p = mid + x * (r * cosf(fold)) + n * h + d * (r * v * .09f * sinf(piF * u * 1.7f));
 
@@ -233,6 +261,45 @@ struct Model {
       }
     }
 
+    return mid;
+  }
+};
+
+struct Model : Geometry {
+  float day;
+  unsigned seed;
+  float elong, spread, bladeSize, lift;
+  Traits g;
+  Surface leaf, petals;
+  vector<Module> modules;
+
+  void record(char symbol, const string& id, const string& parent, float birth, V p, V q, float r,
+              std::initializer_list<float> extra) {
+    if (fields.at(symbol).size() != extra.size())
+      throw std::logic_error("Inconsistent module width");
+    const int index = int(modules.size());
+    modules.push_back({symbol, id, parent, {birth, p.x, p.y, p.z, q.x, q.y, q.z, r}});
+    auto& values = modules.back().values;
+    values.insert(values.end(), extra);
+    // Close all faces emitted since the previous module (e.g. a pedicel includes its sepals).
+    skin.finish(index);
+    leaf.finish(index);
+    petals.finish(index);
+  }
+
+  void lamina(V base, float az, float pitch, float len, float width, float open, float old, int id, const string& label,
+              const string& parent, float birth, bool simple) {
+    if (len < 1e-5f)
+      return;
+    float turnNoise = g.leaf_turn + .21f * jitter(id + 2), sideNoise = g.leaf_asym + .07f * jitter(id + 4);
+    float phase = jitter(id) * piF, twist = g.leaf_twist + .30f * jitter(id + 1),
+          roll = g.leaf_roll + .28f * jitter(id + 7);
+    float sag = (g.leaf_sag * (1 + .39f * jitter(id + 3)) + old * .34f) * open;
+    float fold = (1 - open) * 1.09f + g.leaf_fold * (1 + .32f * jitter(id + 6));
+    const size_t startV = leaf.v.size(), startF = leaf.f.size();
+    float floorY = base.y;
+    V mid = blade_surface(leaf, base, az, pitch, len, width, open, phase, twist, roll, sag, fold, turnNoise, sideNoise,
+                          simple, g.leaf_ripple, floorY);
     // Raise a low blade at its hinge before committing the geometry and label.
     // Preserve its length and surface instead of flattening vertices against the soil.
     if (floorY < 0 && pitch < 1.38f && base.y > 0) {
@@ -342,10 +409,7 @@ struct Model {
       V s = b + size * g.pedicel_length * dir(a, .42f - .17f * j);
       string ped = rid + "/" + to_string(j);
       stalk(b, s, .001f * size * up, .00049f * size, .00038f * size);
-      for (int k = -1; k < 2; k++) {
-        V sep = s + (.002f * dir(a, .15f) + .0014f * k * side + .0012f * (k ? -.5f : 1.f) * up) * size;
-        oval(skin, s - .0007f * size * dir(a, 0), sep, side, .00086f * size, .00049f * size);
-      }
+      sepals(s, a, side, size);
       record('D', ped, rid, t - g.bud_days, b, s, 0,
              {a, insertion, size, .001f * size, .00049f * size, .00038f * size, float(retain), float(j)});
       if (flower > .01f) {
@@ -353,31 +417,7 @@ struct Model {
         flower *= g.flower_scale;
         V front = dir(a, .15f);
         V top = s + flower * (front * (.005f - .0059f * open) + up * (.002f + open * .0047f));
-        // Cupped, notched standard petal, with a pale throat and nectar guides.
-        const int stride = coarse ? 6 : 1;
-        for (int k = 0; k <= 18; k += stride) {
-          float u = k / 18.f;
-          unsigned start = unsigned(petals.v.size());
-          for (int l = 0; l <= 24; l += stride) {
-            float v = (l - 12) / 12.f, half = .0042f * (.34f + .66f * open) * flower;
-            float width = half * powf(glm::max(.0001f, sinf(piF * u)), .59f) * (.52f + .89f * u);
-            V pt = mix(s, top, u) + side * v * width +
-                   front * (.0013f * flower * sinf(piF * u) + .40f * width * v * v) -
-                   up * (.0005f * flower * powf(u, 5) * expf(-18 * v * v));
-
-            petals.v.push_back(pt);
-          }
-          const unsigned columns = 24 / stride + 1;
-          if (k)
-            petals.bridge(start - columns, columns, false);
-        }
-        for (float sign : {-1.f, 1.f}) {
-          V forward = front * (.0052f * flower);
-          oval(petals, s, s + forward + side * sign * .0025f * open * flower, up, .00163f * flower, .00058f * flower);
-          oval(petals, s, s + forward * .93f + flower * (side * sign * .00034f - up * .00047f), up, .00114f * flower,
-               .00062f * flower, -.00067f * flower);
-        }
-
+        flower_surface(petals, s, top, front, side, flower, open);
         record('F', ped + "/flower", ped, t - g.bud_days, s, top, 0, {a, flower, open, g.flower_scale});
       }
       if (!retain || age <= g.pod_start)
@@ -475,12 +515,7 @@ struct Model {
           rings.push_back({a.p, radius * 1.09f});
         auto base = rings.back();
         V bend = .39f * (previous - d) + .054f * radial(key);
-        for (int k = 1; k <= axisSteps; k++) {
-          float u = float(k) / axisSteps;
-          V x = mix(a.p, end, u) + distance(a.p, end) * u * (1 - u) * bend;
-          float swell = 1 + .16f * powf(u, 10);
-          rings.push_back({x, mix(base.r, radius * S(0, 1.4f, age), u) * swell});
-        }
+        extend(rings, a.p, end, bend, base.r, radius * S(0, 1.4f, age));
         internodes.push_back(int(modules.size()));
         record('I', id, a.parent, a.birth, a.p, end, radius,
                {float(B), float(r), distance(a.p, end), bend.x, bend.y, bend.z, base.r, rings.back().r});
@@ -525,13 +560,7 @@ struct Model {
       if (rings.size() > 1) {
         auto top = rings.back();
         V bud = top.p + previous * top.r * 2.8f;
-        oval(skin, top.p - previous * .55f * top.r, bud, radial(a.az), top.r, top.r);
-        for (int sign : {-1, 1}) {
-          V side = radial(a.az + 1.57f);
-          V tip = top.p + top.r * (previous * 3.4f + radial(a.az) * float(sign) * .87f);
-          oval(skin, top.p, tip, side, top.r * .83f, top.r * .37f);
-        }
-
+        bud_surface(top, previous, bud, a.az);
         record('A', a.parent + "/tip", a.parent, modules[internodes.back()].values[0], top.p, bud, 0, {a.az, top.r});
         tube(rings, 12, 135 + int(axis), internodes);
       }

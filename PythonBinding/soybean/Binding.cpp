@@ -9,7 +9,8 @@
 #include <random>
 #include <unordered_map>
 
-#include "Model.hpp"
+#include <string_view>
+#include "Interpreter.hpp"
 
 namespace py = pybind11;
 namespace soybean {
@@ -231,6 +232,209 @@ class PrefixRenderer {
   }
 };
 
+// Borrow input storage only for the duration of this call. Pybind's default array
+// caster may allocate a temporary, so reject incompatible layouts explicitly.
+template <class T>
+const T* buffer(const py::array& a) {
+  if (!a.dtype().is(py::dtype::of<T>()) || !(a.flags() & py::array::c_style) ||
+      reinterpret_cast<uintptr_t>(a.data()) % alignof(T))
+    throw py::type_error("Expected an aligned, C-contiguous array with the documented dtype");
+  return static_cast<const T*>(a.data());
+}
+
+Program parse_word(py::handle word) {
+  Program p;
+  if (py::isinstance<py::str>(word)) {
+    const auto text = word.cast<std::string_view>();
+    p.parse(text.data(), text.size());
+  } else if (py::isinstance<py::array>(word)) {
+    const auto& a = py::reinterpret_borrow<py::array>(word);
+    if (a.ndim() != 1)
+      throw py::value_error("Tokens must be a 1-D array");
+    if (a.dtype().is(py::dtype::of<uint8_t>()))
+      p.parse(buffer<uint8_t>(a), a.size());
+    else if (a.dtype().is(py::dtype::of<int32_t>()))
+      p.parse(buffer<int32_t>(a), a.size());
+    else if (a.dtype().is(py::dtype::of<int64_t>()))
+      p.parse(buffer<int64_t>(a), a.size());
+    else
+      throw py::type_error("Use uint8, int32 or int64 ASCII tokens");
+  } else
+    throw py::type_error("Expected a bracketed string or 1-D token array");
+  return p;
+}
+
+const float* input_rows(Program& p, const py::array& a) {
+  if (a.ndim() != 1 && !(a.ndim() == 2 && a.shape(0) == py::ssize_t(p.symbols.size()) && a.shape(1) == stride))
+    throw py::value_error("Expected a flat float32 buffer or a float32 matrix with one row of 23 per letter");
+  p.set_width(a.size());
+  return buffer<float>(a);
+}
+
+// Convenience path for saved sequence.lstring text. Numeric arrays avoid this parsing.
+Program parse_text(std::string_view text, vector<float>& values) {
+  string word;
+  const char* s = text.data();
+  const char* end = s + text.size();
+  while (s != end) {
+    const auto c = static_cast<unsigned char>(*s++);
+    word.push_back(char(c));
+    if (c == '[' || c == ']')
+      continue;
+    if (c >= layouts.size() || !layouts[c].count || s == end || *s++ != '(')
+      throw py::value_error("Expected an L-string with parameters or a separate float32 array");
+    for (int j = 0; j < layouts[c].count; ++j) {
+      float v;
+      auto r = std::from_chars(s, end, v);
+      if (r.ec != std::errc{} || r.ptr == end || *r.ptr != (j + 1 == layouts[c].count ? ')' : ','))
+        throw py::value_error("Invalid field " + to_string(j) + " for symbol " + char(c));
+      values.push_back(v);
+      s = r.ptr + 1;
+    }
+  }
+  Program p;
+  p.parse(word.data(), word.size());
+  return p;
+}
+
+// A NumPy view keeps its C++ vector alive, even after the result dict is released.
+template <class T, int Columns = 1, class Element>
+py::array take(vector<Element>& src) {
+  static_assert(sizeof(Element) == sizeof(T) * Columns);
+  const py::ssize_t n = py::ssize_t(src.size());
+  std::vector<py::ssize_t> shape{n};
+  if constexpr (Columns != 1)
+    shape.push_back(Columns);
+  if (!n)
+    return py::array_t<T>(shape);
+  auto* v = new vector<Element>(std::move(src));
+  py::capsule owner(v, [](void* data) {
+    delete static_cast<vector<Element>*>(data);
+  });
+  return py::array(py::dtype::of<T>(), shape, v->data(), owner);
+}
+
+py::array_t<float> transform_rows(py::handle tokens, const py::array& parameters, bool decode) {
+  Program p = parse_word(tokens);
+  const float* src = input_rows(p, parameters);
+  py::array_t<float> out(parameters.request().shape);
+  float* dest = out.mutable_data();
+  if (out.size())
+    std::fill_n(dest, out.size(), 0.f);
+  for (size_t i = 0; i < p.symbols.size(); ++i) {
+    const auto& spec = layouts[p.symbols[i]];
+    for (int j = 0; j < spec.count; ++j) {
+      auto k = p.offsets[i] + j;
+      if (!std::isfinite(src[k]))
+        throw py::value_error("Non-finite training value");
+      dest[k] = convert_value(src[k], spec.bounds[j], decode);
+    }
+  }
+  return out;
+}
+
+py::dict interpret(py::handle tokens, py::object parameters, bool normalized, bool coarse, bool mesh, int points,
+                   unsigned sample_seed) {
+  check_points(points);
+  vector<float> embedded;
+  Program p;
+  const float* src;
+  if (parameters.is_none()) {
+    if (!py::isinstance<py::str>(tokens))
+      throw py::type_error("Provide parameters with a token array");
+    p = parse_text(tokens.cast<std::string_view>(), embedded);
+    src = embedded.data();
+  } else {
+    if (!py::isinstance<py::array>(parameters))
+      throw py::type_error("Provide a float32 NumPy array");
+    p = parse_word(tokens);
+    src = input_rows(p, py::reinterpret_borrow<py::array>(parameters));
+  }
+  Interpreter model{};
+  model.coarse = coarse;
+  auto& s = model.skin;
+  vector<float> xyz;
+  vector<int> labels, faces;
+  {
+    py::gil_scoped_release release;
+    model.draw(p, src, normalized);
+    if (points) {
+      vector<double> cdf;
+      cdf.reserve(s.f.size());
+      double total = 0;
+      for (auto t : s.f) {
+        const auto area = length(cross(s.v[t.y] - s.v[t.x], s.v[t.z] - s.v[t.x]));
+        if (std::isfinite(area))
+          total += area;
+        cdf.push_back(total);
+      }
+      if (total > 0 && std::isfinite(total)) {
+        xyz.resize(3 * points);
+        labels.resize(points);
+        if (mesh)
+          faces.resize(points);
+        sample_points(sample_seed, points, xyz.data(), labels.data(), mesh ? faces.data() : nullptr, total,
+                      [&](double target) {
+                        const int j = int(std::upper_bound(cdf.begin(), cdf.end(), target) - cdf.begin());
+                        const auto t = s.f[j];
+                        return Face{s.v[t.x], s.v[t.y], s.v[t.z], s.owner[j], j};
+                      });
+      }
+    }
+  }
+  py::dict d;
+  d["symbol_codes"] = take<uint8_t>(p.symbols);
+  d["counts"] = take<int>(p.counts);
+  d["parents"] = take<int>(p.parents);
+  d["status"] = take<uint8_t>(model.status);
+  d["open_branches"] = p.open_branches;
+  d["unmatched_closes"] = p.unmatched_closes;
+  if (mesh) {
+    d["vertices"] = take<float, 3>(s.v);
+    d["triangles"] = take<int, 3>(s.f);
+    d["triangle_module"] = take<int>(s.owner);
+    d["point_triangle"] = take<int>(faces);
+  }
+  const auto npoints = py::ssize_t(labels.size());
+  d["points"] = take<float>(xyz).reshape({npoints, py::ssize_t(3)});
+  d["point_module"] = take<int>(labels);
+  return d;
+}
+
+void bind_interpreter(py::module_& m) {
+  py::dict bounds, discrete;
+  for (const auto& [c, names] : fields) {
+    const auto& spec = layouts[c];
+    py::array_t<float> a({spec.count, 2});
+    py::array_t<bool> mask(spec.count);
+    for (int j = 0; j < spec.count; ++j) {
+      a.mutable_at(j, 0) = spec.bounds[j].low;
+      a.mutable_at(j, 1) = spec.bounds[j].high;
+      mask.mutable_at(j) = spec.bounds[j].discrete;
+    }
+    const auto key = py::str(string(1, c));
+    bounds[key] = a;
+    discrete[key] = mask;
+  }
+  m.attr("parameter_bounds") = bounds;
+  m.attr("parameter_discrete") = discrete;
+  m.def(
+      "normalize_parameters",
+      [](py::handle tokens, const py::array& a) {
+        return transform_rows(tokens, a, false);
+      },
+      "Map active parameters into [0,1].", py::arg("tokens"), py::arg("parameters").noconvert());
+  m.def(
+      "denormalize_parameters",
+      [](py::handle tokens, const py::array& a) {
+        return transform_rows(tokens, a, true);
+      },
+      "Decode [0,1] parameters into model units.", py::arg("tokens"), py::arg("parameters").noconvert());
+  m.def("interpret", &interpret, "Build a mesh or points directly from predicted tokens and parameters.",
+        py::arg("tokens"), py::arg("parameters") = py::none(), py::kw_only(), py::arg("normalized") = false,
+        py::arg("coarse") = false, py::arg("mesh") = true, py::arg("points") = 0, py::arg("sample_seed") = 0);
+}
+
 using Surfaces = std::array<const Surface*, 3>;
 
 void sample(const Surfaces& surfaces, const Word& word, unsigned sample_seed, int count, float* xyz, int* labels,
@@ -304,7 +508,7 @@ py::dict generate(float day, unsigned seed, int points, unsigned sample_seed, bo
   if (!std::isfinite(lift))
     throw py::value_error("lift must be finite");
 
-  Model plant{day, seed, axis_scale, petiole_scale, blade_scale, lift, coarse, draw(seed, diversity, overrides)};
+  Model plant{{coarse}, day, seed, axis_scale, petiole_scale, blade_scale, lift, draw(seed, diversity, overrides)};
   const Surfaces surfaces{&plant.skin, &plant.leaf, &plant.petals};
   py::array_t<float> xyz({points, 3});
   py::array_t<int> labels(points);
@@ -362,6 +566,7 @@ PYBIND11_MODULE(soybean, m) {
     names[py::str(std::string(1, symbol))] = py::cast(fields);
   }
   m.attr("parameter_names") = names;
+  soybean::bind_interpreter(m);
   py::dict population;
   for (const auto& p : soybean::priors) {
     py::dict item;

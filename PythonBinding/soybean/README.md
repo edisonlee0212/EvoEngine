@@ -4,6 +4,8 @@ Call `soybean.generate(day, seed)` in a Python worker to get a point cloud and a
 
 **Format 2** uses a population of plants. Each pod is one `O` with 21 numeric fields, including the shell and beak. There is no `B` token or `include_beans` option. The same seed now grows a different plant. Keep [603698f6](https://github.com/edisonlee0212/EvoEngine/tree/603698f6a33a4247c3874ab0841eec623a22e991/PythonBinding/soybean) for the original model and labels. Rebuild the extension and regenerate targets together when switching versions.
 
+For predicted words and parameters, see [Interpret a prediction](#interpret-a-prediction).
+
 ## Build once
 
 Run these commands from the root of this branch with a C++17 compiler, CMake 3.18+, Python with development headers and NumPy in the training environment. The Windows build was tested with Python 3.13, NumPy 2.3 and Visual Studio 2026.
@@ -69,6 +71,85 @@ All modules begin with birth day, base XYZ, tip XYZ and the legacy representativ
 | P, H, U, L | Petiole, rachis, pulvinus and individual blade. Stalk arches, length, width, opening, sag, twist, roll, fold and senescence. |
 | R, D, F | Raceme, pedicel with sepals and flower. Insertion, slot, retention and flower opening. |
 | O | Pod attached to a pedicel. Chord length, across direction, half width, half thickness, bow, taper, relief, growth, drying, plumpness and beak length. |
+
+## Interpret a prediction
+
+Use `soybean.interpret` for a new plant or a partial prediction. Supply the bracketed word and the current parameter rows. No seed, day, reference mesh or growth simulation is needed. The 12 letters and their field order are the same as in `generate`. Use `render_prefix` below when you want the triangles of a *specific known plant*.
+
+```python
+import numpy as np
+import soybean
+
+# One stem and a blade, authored directly in metres and radians.
+tokens = np.frombuffer(b"I[L]", dtype=np.uint8)
+p = np.zeros((2, 23), dtype=np.float32)
+p[0, 5] = 0.18                         # internode tip Y
+p[0, 10] = 0.18                        # chord length
+p[0, 14:16] = 0.003, 0.002             # start and end radii
+p[1, 2] = 0.18                         # blade base Y
+p[1, 8:13] = 0.3, 0.4, 0.11, 0.05, 1  # azimuth, pitch, length, width, opening
+p[1, 22] = 1                           # ripple scale
+mesh = soybean.interpret(tokens, p.ravel())
+vertices, triangles = mesh["vertices"], mesh["triangles"]
+
+# Encode training targets once. At inference, supply the network's own [0, 1] output.
+targets = soybean.normalize_parameters(tokens, p)
+out = soybean.interpret(tokens, targets, normalized=True, points=4096, coarse=True)
+```
+
+### Passing CPU tensors
+
+```python
+import torch
+import soybean
+
+def render_prediction(tokens, predicted):
+    # Both tensors must already be contiguous on CPU. Pass one plant at a time.
+    out = soybean.interpret(tokens.detach().numpy(), predicted.detach().numpy(),
+                            normalized=True, coarse=True, points=4096, mesh=False)
+    return torch.from_numpy(out["points"]), torch.from_numpy(out["point_module"])
+```
+
+The extension reads the input buffers in place and releases the GIL during meshing and sampling. Keep the inputs unchanged until it returns. The output arrays own or retain the native storage. `torch.from_numpy` shares it even after the dictionary goes away. Moving to or from CUDA, changing dtypes and making a non-contiguous tensor contiguous require separate work. This CPU call has no autograd backward pass. Use it for feedback, targets or evaluation. A loss that needs derivatives with respect to the predicted parameters needs a separate gradient path.
+
+### Flat input contract
+
+- `tokens` is a 1-D array of ASCII codes (`uint8`, `int32` or `int64`) or a string like `"I[L]"`. Brackets are 91 and 93. They save and restore the current parent and consume no parameter row. Map vocabulary indices to ASCII before calling. With no separate parameters, pass complete numeric text in the format produced by `sequence.lstring`.
+- `parameters` is native `float32`. For N letters, pass a flat array of N × 23 floats, shape `(N, 23)`, or a packed 1-D array with only each letter's active fields concatenated in order. Padding is ignored. Both arrays must be aligned, C-contiguous NumPy arrays. Wrong dtypes, sizes, unknown symbols and incomplete numeric fields raise an exception.
+- For letter `c`, `soybean.parameter_names[c]` gives the ordered fields and `len(...)` gives the packed width. `parameter_bounds[c]` has shape `(width, 2)` with low and high per field. `parameter_discrete[c]` is a boolean rounding mask. These describe the compiled table in [Interpreter.hpp](Interpreter.hpp).
+- Raw model units are the default. With `normalized=True`, decode each field as `low + clip(x, 0, 1) * (high - low)`. Round discrete fields to the nearest integer, with ties away from zero. Azimuths can span many turns. `normalize_parameters(tokens, raw)` clips the inverse mapping to [0, 1]. `denormalize_parameters(tokens, z)` decodes it. Both return a new array with the original shape and zeroed padding. They reject nonfinite active fields. Use raw values for exact input precision or values outside these training ranges.
+
+### How the model uses a prediction
+
+Positions are absolute in metres, Y up. A parent identifies topology. Changing a parent does not move the child's coordinates. The interpreter accepts unusual connections such as `L[L]`, multiple roots and open branches, so a training rule loss can score them. Extra closing brackets are ignored and counted. There is no biological validity test.
+
+| Letters | Geometry inputs |
+| --- | --- |
+| `I` | Endpoints, bend and radii. Consecutive touching internodes on the same axis can share a ring. |
+| `A C S` | Bud direction from endpoints, azimuth and radius. Cotyledons and stipules use endpoints, across vector, dimensions and any bow. |
+| `P H U` | Endpoints, arch and radii. For a petiole the endpoints take precedence over angles and length. |
+| `L` | Base, angles, dimensions, opening, phase, twist, roll, sag, fold, turn, asymmetry, simple flag and ripple. These determine the blade tip. |
+| `R D F` | Endpoints and azimuth, plus growth and radii for a raceme, size, arch and radii for a pedicel, or size and opening for a flower. |
+| `O` | Endpoints, across vector, half dimensions, bow, taper, relief, growth and beak. |
+
+Other fields describe growth or duplicate measurements, including birth day and the common radius. They stay in the training rows. The interpreter does not simulate aging, enforce connectivity or infer missing organs. Surface order and random point indices can differ from `generate`. Small rounding changes near a geometry cutoff can add or remove tiny faces.
+
+### What comes back
+
+All arrays are C-contiguous. Use `.reshape(-1)` for a flat view. Indices are zero-based. Let V, F and P be vertex, face and returned point counts.
+
+| Key | Dtype and shape | Meaning |
+| --- | --- | --- |
+| `symbol_codes`, `status` | uint8 [N] | Letters without brackets and flags per row |
+| `counts`, `parents` | int32 [N] | Active field counts and parent rows, with -1 for roots |
+| `vertices`, `triangles` | float32 [V, 3], int32 [F, 3] | Positions and vertex indices |
+| `triangle_module` | int32 [F] | Module row per face |
+| `points`, `point_module` | float32 [P, 3], int32 [P] | Area-weighted samples and their module rows |
+| `point_triangle` | int32 [P] | Face index per point |
+
+`open_branches` and `unmatched_closes` are integer counts. `points=0` skips sampling by default. Set `sample_seed` to choose a repeatable draw. With no usable area the point arrays are empty. `mesh=False` omits vertices, triangles, triangle_module and point_triangle but still builds the sampling surface. `coarse=True` reduces tessellation.
+
+`status` is a bit mask. Zero means no flag. Bit 1 means a normalized value was clipped. Bit 2 means the row was skipped because an active field was nonfinite or a raw magnitude exceeded 10,000. Bit 4 means the row emitted no faces. Bit 8 means coincident endpoints were separated using the supplied length. Internodes extend up, petioles use their angles and pods extend down. Later rows keep their indices. Negative dimensions use their magnitude and pod taper has a 0.001 minimum. Zero-area faces may exist and receive no samples.
 
 ## Render a prefix for next-symbol training
 

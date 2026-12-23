@@ -9,6 +9,123 @@ import soybean
 import sequence
 
 
+class InterpreterTests(unittest.TestCase):
+    @staticmethod
+    def leaves():
+        # Two hand-authored blades. The second grows from the first blade.
+        p = np.zeros((2, 23), dtype=np.float32)
+        p[:, 8:13] = (0, 0.2, 0.1, 0.04, 1)
+        p[:, 22] = 1
+        p[1, 1:4] = (0.1, 0.02, 0)
+        return p
+
+    def test_prediction_without_reference(self):
+        p = self.leaves()
+        expected = soybean.interpret("L[L]", p, points=256, sample_seed=8)
+        np.testing.assert_array_equal(expected["parents"], [-1, 0])
+        np.testing.assert_array_equal(expected["symbol_codes"], [76, 76])
+        np.testing.assert_array_equal(expected["status"], [0, 0])
+        self.assertEqual(set(expected["point_module"]), {0, 1})
+        np.testing.assert_array_equal(expected["triangle_module"][expected["point_triangle"]], expected["point_module"])
+        for dtype in (np.uint8, np.int32, np.int64):
+            tokens = np.array(list(b"L[L]"), dtype=dtype)
+            r = soybean.interpret(tokens, p.ravel(), points=256, sample_seed=8)
+            for name, a in expected.items():
+                np.testing.assert_array_equal(r[name], a)
+                if isinstance(a, np.ndarray):
+                    self.assertTrue(a.flags.c_contiguous)
+                    self.assertEqual(a.dtype, np.float32 if name in ("points", "vertices")
+                                     else np.uint8 if name in ("symbol_codes", "status") else np.int32)
+        p[1, 10] *= 2
+        changed = soybean.interpret("L[L]", p)["vertices"]
+        self.assertGreater(changed[:, 0].max(), expected["vertices"][:, 0].max() + 0.08)
+
+    def test_layouts_and_units(self):
+        plant = soybean.generate(40, 5239, points=0)
+        word, p = plant["word"], plant["parameters"]
+        packed = np.concatenate([row[:n] for row, n in zip(p, plant["counts"])])
+        r = soybean.interpret(word, packed, coarse=True)
+        for alt in [soybean.interpret(sequence.lstring(plant), coarse=True),
+                    soybean.interpret(word, p, coarse=True)]:
+            np.testing.assert_array_equal(r["vertices"], alt["vertices"])
+        z = soybean.normalize_parameters(word, packed)
+        self.assertEqual(z.shape, packed.shape)
+        self.assertTrue(np.all((0 <= z) & (z <= 1)))
+        np.testing.assert_allclose(soybean.denormalize_parameters(word, z), packed, atol=1e-5)
+        for symbol, names in soybean.parameter_names.items():
+            bounds = soybean.parameter_bounds[symbol]
+            self.assertEqual(bounds.shape, (len(names), 2))
+            self.assertTrue((bounds[:, 0] < bounds[:, 1]).all())
+            values = np.full(len(names), 0.35, np.float32)
+            raw = soybean.denormalize_parameters(symbol, values)
+            disc = soybean.parameter_discrete[symbol]
+            self.assertTrue(np.all(raw[disc] == np.round(raw[disc])))
+            np.testing.assert_allclose(raw[~disc], (bounds[:, 0] + 0.35 * (bounds[:, 1] - bounds[:, 0]))[~disc],
+                                       atol=1e-6)
+
+    def test_rebuilt_surfaces(self):
+        seen = set()
+        for day, coarse in [(2.5, False), (40, False), (63, True)]:
+            p = soybean.generate(day, 5239, mesh=True, points=0, coarse=coarse)
+            seen.update(p["symbols"])
+            word = p["word"]
+            for normalized in [False, True]:
+                a = p["parameters"]
+                r = soybean.interpret(word, soybean.normalize_parameters(word, a) if normalized else a,
+                                      normalized=normalized, coarse=coarse)
+                for name in ["counts", "parents"]:
+                    np.testing.assert_array_equal(r[name], p[name])
+                # The two builders emit organs in different orders.
+                def faces(mesh):
+                    order = np.argsort(mesh["triangle_module"], kind="stable")
+                    return mesh["vertices"][mesh["triangles"][order]]
+                np.testing.assert_array_equal(np.sort(r["triangle_module"]), np.sort(p["triangle_module"]))
+                np.testing.assert_allclose(faces(r), faces(p), rtol=0, atol=3e-6)
+        self.assertEqual(seen, set(soybean.parameter_names))
+
+    def test_best_effort(self):
+        p = self.leaves()
+        z = soybean.normalize_parameters("LL", p)
+        z[0, 11] = 2
+        z[1, 10] = np.nan
+        r = soybean.interpret("]L[L", z, normalized=True, points=128, mesh=False)
+        self.assertEqual((r["unmatched_closes"], r["open_branches"]), (1, 1))
+        np.testing.assert_array_equal(r["status"], [1, 2])
+        self.assertNotIn("vertices", r)
+        self.assertEqual(r["points"].shape, (128, 3))
+        self.assertTrue(np.isfinite(r["points"]).all())
+        self.assertTrue((r["point_module"] == 0).all())
+        p[0, 10] = 0
+        p[1, 11] *= -1
+        r = soybean.interpret("LL", p, points=32)
+        np.testing.assert_array_equal(r["status"], [4, 0])
+        self.assertTrue((r["point_module"] == 1).all())
+        for word, a in [("", p[:0]), ("L", p[:1])]:
+            r = soybean.interpret(word, a, points=50)
+            self.assertEqual(r["points"].shape, (0, 3))
+            self.assertEqual(r["triangles"].shape, (0, 3))
+
+    def test_coincident_endpoints(self):
+        z = np.full((3, 23), 0.5, np.float32)
+        r = soybean.interpret("I[P]O", z, normalized=True, points=256)
+        np.testing.assert_array_equal(r["status"], [8, 8, 8])
+        self.assertEqual(set(r["triangle_module"]), {0, 1, 2})
+        self.assertTrue(np.isfinite(r["points"]).all())
+        self.assertEqual(len(r["points"]), 256)
+
+    def test_unreadable_input(self):
+        p = self.leaves()
+        for bad in [p.astype(np.float64), p[::-1], p.tolist()]:
+            with self.assertRaises(TypeError):
+                soybean.interpret("LL", bad)
+        for word, bad in [("L?", p), ("L", p), ("LL", p.ravel()[:-1]), ("LL", p.T),
+                          (np.array([76, -1]), p), ("L(0)", None)]:
+            with self.assertRaises(ValueError):
+                soybean.interpret(word, bad)
+        with self.assertRaises(ValueError):
+            soybean.interpret("LL", p, points=-1)
+
+
 class SoybeanTests(unittest.TestCase):
     def test_all_prefixes(self):
         for day, seed, coarse in [(2.5, 5239, False), (43, 5239, True), (125, 318, False)]:
