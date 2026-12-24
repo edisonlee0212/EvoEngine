@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from run_tau_diurnal import ROOT, DATA, SCENE, GENOTYPES, PROBES, summarize, check_probe_positions
+from run_tau_diurnal import ROOT, DATA, SCENE, ARCHIVED_GENOTYPES, PROBES, summarize, check_probe_positions
 from tau_probe_processing import legacy_illumination_scalar
 
 OUTPUT = ROOT / 'out/tau_current/july1230_variance_diagnostic'
@@ -104,7 +104,7 @@ def worker(seed, condition, output_root=OUTPUT):
                     processing_sha256=sha(Path(__file__).with_name('tau_probe_processing.py')))
     try:
         assert evo.RunLSystemSorghumProject(config['project'], str(runtime/'Packages'), SCENE)
-        assert evo.ConfigureSorghumLsPlantingGrid(GENOTYPES,12,.3,1.,0.,4.) == 204
+        assert evo.ConfigureSorghumLsPlantingGrid(ARCHIVED_GENOTYPES,12,.3,1.,0.,4.) == 204
         assert evo.InstantiateSorghumLsPlantsFromPlantingMarkers() == 204
         assert evo.EnsureIlluminationSoilContext() and evo.ValidateIlluminationContext()
         assert evo.ConformSorghumLsPlantsToGroundMesh() == 204

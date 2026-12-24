@@ -1,0 +1,86 @@
+{
+  "2021-07-21": {
+    "BTX": {
+      "top": {
+        "local_height_m": 1.39638,
+        "angle_to_rows_deg": 58.32005,
+        "tilt_positive_east_up_deg": -0.40474
+      },
+      "middle": {
+        "local_height_m": 0.55027,
+        "angle_to_rows_deg": 62.13625,
+        "tilt_positive_east_up_deg": -1.07613
+      },
+      "panel": {
+        "long_axis_grid_deg": 9.4539,
+        "tilt_deg": 3.8325,
+        "facing_azimuth_grid_deg": 231.4447,
+        "centre_east_of_bar_m": 0.0124,
+        "centre_north_of_bar_m": 0.3292,
+        "height_above_bar_m": 0.284
+      }
+    },
+    "Pawaga": {
+      "top": {
+        "local_height_m": 1.3766,
+        "angle_to_rows_deg": 61.45633,
+        "tilt_positive_east_up_deg": -0.93412
+      },
+      "middle": {
+        "local_height_m": 0.45396,
+        "angle_to_rows_deg": 52.55436,
+        "tilt_positive_east_up_deg": -4.08794
+      },
+      "panel": {
+        "long_axis_grid_deg": 1.0573,
+        "tilt_deg": 2.5276,
+        "facing_azimuth_grid_deg": 139.7348,
+        "centre_east_of_bar_m": -0.0128,
+        "centre_north_of_bar_m": 0.3374,
+        "height_above_bar_m": 0.293
+      }
+    }
+  },
+  "2021-09-20": {
+    "BTX": {
+      "top": {
+        "local_height_m": 1.40268,
+        "angle_to_rows_deg": 53.75505,
+        "tilt_positive_east_up_deg": -1.90789
+      },
+      "middle": {
+        "local_height_m": 0.62105,
+        "angle_to_rows_deg": 57.91637,
+        "tilt_positive_east_up_deg": 3.8845
+      },
+      "panel": {
+        "long_axis_grid_deg": -2.0022,
+        "tilt_deg": 2.8685,
+        "facing_azimuth_grid_deg": 202.5585,
+        "centre_east_of_bar_m": -0.0515,
+        "centre_north_of_bar_m": 0.3308,
+        "height_above_bar_m": 0.2971
+      }
+    },
+    "Pawaga": {
+      "top": {
+        "local_height_m": 1.38463,
+        "angle_to_rows_deg": 58.56303,
+        "tilt_positive_east_up_deg": -2.91512
+      },
+      "middle": {
+        "local_height_m": 0.64215,
+        "angle_to_rows_deg": 47.75006,
+        "tilt_positive_east_up_deg": 5.72012
+      },
+      "panel": {
+        "long_axis_grid_deg": -6.4725,
+        "tilt_deg": 8.1276,
+        "facing_azimuth_grid_deg": 2.1672,
+        "centre_east_of_bar_m": -0.0598,
+        "centre_north_of_bar_m": 0.3339,
+        "height_above_bar_m": 0.2194
+      }
+    }
+  }
+}

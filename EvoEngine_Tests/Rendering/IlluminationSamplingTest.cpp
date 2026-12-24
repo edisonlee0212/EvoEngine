@@ -1,9 +1,9 @@
 #include "EvoEngine_SDK_PCH.hpp"
 
+#include <gtest/gtest.h>
 #include <CUDABuffer.hpp>
 #include <CUDAModule.hpp>
 #include <EnvironmentalMap.hpp>
-#include <gtest/gtest.h>
 #include <glm/gtc/constants.hpp>
 
 #include <cmath>
@@ -20,7 +20,7 @@ class IlluminationSampling : public testing::Test {
     vertices.resize(3);
     vertices[0].position = {-1000, -1, -1000};
     vertices[1].position = {-1000, -1, 1000};
-    vertices[2].position = {1000, -1, -1000};
+    vertices[2].position = {1000, -1, 0};
     for (auto& v : vertices) {
       v.normal = {0, 1, 0};
       v.tangent = {1, 0, 0};
@@ -38,6 +38,19 @@ class IlluminationSampling : public testing::Test {
     instance.remove_flag = false;
     instance.global_transform = glm::mat4(1.f);
     tracer.materials[1].remove_flag = false;
+    auto& surface = tracer.materials[1].material_properties;
+    surface.albedo_color = glm::vec3(1.f, .58f, .25f);
+    surface.emission = surface.subsurface_factor = 0.f;
+    // The BTF decoder's no-data sentinel supplies a deterministic constant f_r = (255,0,255)/256.
+    auto& btf = tracer.materials[2];
+    btf.remove_flag = false;
+    btf.material_type = MaterialType::CompressedBTF;
+    btf.btf_base = std::make_shared<BtfBase>();
+    auto& patch = tracer.instances[2];
+    patch.geometry_map_key = 1;
+    patch.material_map_key = 2;
+    patch.remove_flag = false;
+    patch.global_transform = glm::translate(glm::mat4(1.f), glm::vec3(5000, 0, 0));
     tracer.BuildIas();
   }
 
@@ -78,6 +91,113 @@ TEST_F(IlluminationSampling, UniformRgbIntegratesToPiRadianceForPointAndTriangle
       for (int c = 0; c < 3; ++c)
         EXPECT_NEAR(mean[c], glm::pi<double>() * environment.color[c], .03 * environment.color[c]);
     }
+  }
+}
+
+TEST_F(IlluminationSampling, SkydomePlaneReflectsAlbedoOrPiTimesConstantBtf) {
+  EnvironmentProperties env;
+  env.environmental_lighting_type = EnvironmentalLightingType::Skydome;
+  env.sun_angular_diameter_radians = 0;
+  const glm::vec3 rho(1.f, .58f, .25f);
+  for (const bool scatter : {false, true}) {
+    // Hosek is black below the horizon, including grazing rays that miss the finite patch.
+    env.sky_model = scatter ? SkydomeModel::HosekWilkie : SkydomeModel::Nishita;
+    env.sun_intensity = scatter ? 0.f : 1.f;
+    env.skylight_intensity = scatter ? 1.f : 0.f;
+    env.sun_direction = glm::normalize(glm::vec3(0, 1, 1));
+    auto probes = Probes(true);
+    probes.resize(63);
+    for (size_t i = 0; i < probes.size(); ++i) {
+      auto& p = probes[i];
+      p.v_0.position = p.v_1.position = p.v_2.position = {i % 3 == 2 ? 5000.f : 0.f, 0, 0};
+      if (i % 3 != 0)
+        p.v_0.normal = p.v_1.normal = p.v_2.normal = {0, -1, 0};
+    }
+    CudaModule::EstimateIlluminationRayTracing(env, {1, 4096}, probes, 7101, .001f);
+    glm::dvec3 sums[3]{glm::dvec3(0), glm::dvec3(0), glm::dvec3(0)};
+    for (size_t i = 0; i < probes.size(); ++i)
+      sums[i % 3] += glm::dvec3(probes[i].energy);
+    for (int c = 0; c < 3; ++c) {
+      ASSERT_GT(sums[0][c], 0.);
+      EXPECT_NEAR(sums[1][c] / sums[0][c], rho[c], .025 * rho[c]);
+      const double btf = c == 1 ? 0. : glm::pi<double>() * 255 / 256;
+      EXPECT_NEAR(sums[2][c] / sums[0][c], btf, .025 * btf);
+    }
+  }
+}
+
+TEST_F(IlluminationSampling, HosekDiskMatchesQuadratureAndIsExcludedFromSkyMisses) {
+  EnvironmentProperties env;
+  env.environmental_lighting_type = EnvironmentalLightingType::Skydome;
+  env.sky_model = SkydomeModel::HosekWilkie;
+  // ArHosek spectral reference, before LUT resampling. Midpoint integration in polar angle
+  // (128 radial x 32 azimuth bins), 13 wavelengths, CIE XYZ to linear sRGB.
+  struct Reference {
+    float elevation;
+    glm::dvec3 integral;
+  };
+  const Reference references[] = {{10, {.14822684, .08889642, .03247129}},
+                                  {55, {1.04976138, .85919060, .64062754}},
+                                  {90, {1.30778065, 1.08782532, .84172305}}};
+  for (const auto& [degrees, integral] : references) {
+    SCOPED_TRACE(degrees);
+    const float a = glm::radians(degrees);
+    env.sun_direction = {std::cos(a), std::sin(a), 0};
+    auto probes = Probes(true);
+    std::vector<glm::vec3> direct;
+    env.skylight_intensity = 0;
+    CudaModule::EstimateIlluminationRayTracing(env, {0, 1024}, probes, 17, .001f, {}, &direct);
+    glm::dvec3 mean(0);
+    ASSERT_EQ(direct.size(), probes.size());
+    for (size_t i = 0; i < probes.size(); ++i) {
+      EXPECT_EQ(probes[i].energy, direct[i]);
+      mean += glm::dvec3(direct[i]);
+    }
+    mean /= double(probes.size());
+    for (int c = 0; c < 3; ++c) {
+      ASSERT_GT(integral[c], .001);
+      EXPECT_NEAR(mean[c], integral[c], .005 * integral[c]);
+    }
+    env.skylight_intensity = 1;
+    env.sun_intensity = 0;
+    CudaModule::EstimateIlluminationRayTracing(env, {0, 1024}, probes, 17, .001f);
+    for (const auto& p : probes) {
+      EXPECT_GT(p.energy.b, 0.f);
+      EXPECT_LT(p.energy.r, 2.f);
+    }
+    env.sun_intensity = 1;
+  }
+}
+
+TEST_F(IlluminationSampling, PragueGroundMatchesReferenceSkyAndDirectIrradiance) {
+  if (!HosekSkyLut::PragueAvailable())
+    GTEST_SKIP() << "Optional Prague ground dataset unavailable";
+  EnvironmentProperties env;
+  env.environmental_lighting_type = EnvironmentalLightingType::Skydome;
+  env.sky_model = SkydomeModel::Prague;
+  const float elevation = glm::radians(55.f);
+  env.sun_direction = {std::cos(elevation), std::sin(elevation), 0};
+  auto lut = std::make_unique<HosekSkyLut>();
+  lut->BuildPrague(elevation, env.visibility_km, env.ground_albedo);
+  // Original Prague example at 55 degrees, 59.4 km, albedo 0.5, normalized by 106.856895.
+  const glm::vec3 zenith(.045433235f, .057500558f, .093960147f);
+  EXPECT_LT(glm::length(lut->Scattered({0, 1, 0}, env.sun_direction) - zenith), .00001f);
+  EXPECT_EQ(lut->Direct({0, 1, 0}, env.sun_direction), glm::vec3(0));
+  auto probes = Probes(true);
+  env.skylight_intensity = 0;
+  CudaModule::EstimateIlluminationRayTracing(env, {0, 1024}, probes, 17, .001f);
+  glm::dvec3 mean(0);
+  for (const auto& probe : probes)
+    mean += glm::dvec3(probe.energy);
+  mean /= double(probes.size());
+  const glm::dvec3 direct(1.2972328, 1.0518761, .86999446);
+  EXPECT_LT(glm::length(mean - direct), .005);
+  env.sun_intensity = 0;
+  env.skylight_intensity = 1;
+  CudaModule::EstimateIlluminationRayTracing(env, {0, 1024}, probes, 17, .001f);
+  for (const auto& probe : probes) {
+    EXPECT_GT(probe.energy.b, 0.f);
+    EXPECT_LT(probe.energy.r, 2.f);
   }
 }
 

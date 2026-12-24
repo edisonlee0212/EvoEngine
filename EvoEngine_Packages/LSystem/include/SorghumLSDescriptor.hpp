@@ -57,6 +57,8 @@ class SorghumLSDescriptor : public evo_engine::IAsset, public ILSystemExplorable
   evo_engine::PlottedDistribution<float> leaf_roll_angle;
   evo_engine::PlottedDistribution<float> leaf_curling;
   evo_engine::PlottedDistribution<float> leaf_bending;
+  glm::vec3 leaf_rank_height_bend_degrees{0.0f};  ///< Additional distal bend at low, middle and high insertions.
+  float leaf_bend_reference_height_m = 1.5f;
   evo_engine::PlottedDistribution<float> leaf_waviness;
   evo_engine::SingleDistribution<float> leaf_waviness_frequency{8.0f};
   evo_engine::PlottedDistribution<float> leaf_waviness_width_fraction;
@@ -180,6 +182,8 @@ class SorghumLSDescriptor : public evo_engine::IAsset, public ILSystemExplorable
   bool leaf_atlas_semantic_quadrants = false;
   glm::vec3 leaf_material_albedo_color{0.26f, 0.52f, 0.18f};
   float leaf_material_roughness = 0.72f;
+  float leaf_clearcoat = 0.0f;
+  float leaf_clearcoat_roughness = 0.4f;
   float leaf_material_metallic = 0.0f;
   float leaf_material_specular = 0.45f;
   float leaf_material_subsurface_factor = 0.0f;

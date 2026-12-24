@@ -231,10 +231,21 @@ std::vector<TopFaceTriangle> CollectTopFaceTriangles(const std::shared_ptr<Scene
 }
 
 bool AppendParbarPanelSamplers(const std::shared_ptr<Scene>& scene, const ParbarPanel& panel,
-                               const uint32_t samples_per_panel,
+                               const uint32_t samples_per_panel, const bool centerline,
                                std::vector<IlluminationSampler<glm::vec3>>& samplers) {
   const Entity entity = FindParbarMeshEntity(scene, panel);
-  const auto top_triangles = CollectTopFaceTriangles(scene, entity);
+  auto top_triangles = CollectTopFaceTriangles(scene, entity);
+  if (centerline && !top_triangles.empty()) {
+    // On this PARBAR mesh the sensing surface faces local -Z. Ignore upward-facing mounting ledges.
+    const glm::vec3 up = -glm::normalize(glm::vec3(scene->GetDataComponent<GlobalTransform>(entity).value[2]));
+    float highest = std::numeric_limits<float>::lowest();
+    for (const auto& t : top_triangles)
+      highest = std::max({highest, glm::dot(t.p0, up), glm::dot(t.p1, up), glm::dot(t.p2, up)});
+    const auto ledges = std::remove_if(top_triangles.begin(), top_triangles.end(), [&](const auto& t) {
+      return glm::dot((t.p0 + t.p1 + t.p2) / 3.f, up) < highest - .001f;
+    });
+    top_triangles.erase(ledges, top_triangles.end());
+  }
   if (top_triangles.empty()) {
     EVOENGINE_ERROR("No upward top-face triangles found for " + std::string(panel.root) + "/" + panel.mesh_entity_name)
     return false;
@@ -271,6 +282,10 @@ bool AppendParbarPanelSamplers(const std::shared_ptr<Scene>& scene, const Parbar
         axis_u = projected;
       }
     }
+  }
+  if (centerline) {
+    const glm::vec3 along = scene->GetDataComponent<GlobalTransform>(entity).value[0];
+    axis_u = along - normal * glm::dot(along, normal);
   }
   axis_u = SafeNormalize(axis_u, glm::vec3(1.0f, 0.0f, 0.0f));
   glm::vec3 axis_v = SafeNormalize(glm::cross(normal, axis_u), glm::vec3(0.0f, 0.0f, 1.0f));
@@ -372,7 +387,49 @@ Bound GetFieldBoundsInGroundSpace(const std::shared_ptr<Scene>& scene, const glm
   return bounds;
 }
 
-bool EnsureIlluminationSoilContext() {
+// Follow the relief of the existing rectangular terrain at the seam. The planted
+// mesh stays separate because its vertex spacing determines plant root heights.
+std::shared_ptr<Mesh> ExtendSoilBoundary(const Mesh& ground, const glm::vec3& scale, float extension_m) {
+  const auto bounds = ground.GetBound();
+  const auto center = bounds.Center();
+  std::map<double, Vertex> rim;
+  for (const auto& vertex : ground.PeekVertices()) {
+    const auto& p = vertex.position;
+    if (p.x == bounds.min.x || p.x == bounds.max.x || p.z == bounds.min.z || p.z == bounds.max.z)
+      rim.emplace(std::atan2(double(p.z - center.z), double(p.x - center.x)), vertex);
+  }
+  const auto extent = (bounds.max - center) * scale;
+  std::vector<Vertex> vertices;
+  std::vector<glm::uvec3> triangles;
+  for (const auto& [angle, edge] : rim) {
+    vertices.push_back(edge);
+    Vertex outer;
+    outer.normal = {0, 1, 0};
+    outer.tangent = {1, 0, 0};
+    for (const float distance : {std::min(1.f, extension_m * .5f), extension_m}) {
+      outer.position.x = edge.position.x + (edge.position.x - center.x) * distance / extent.x;
+      outer.position.z = edge.position.z + (edge.position.z - center.z) * distance / extent.z;
+      // Match the soil asset's two-metre texture repeat outside the transition strip.
+      outer.tex_coord = .5f * glm::vec2(outer.position.x, outer.position.z);
+      vertices.push_back(outer);
+    }
+  }
+  const auto count = static_cast<uint32_t>(vertices.size());
+  for (uint32_t i = 0; i < count; i += 3) {
+    const auto j = (i + 3) % count;
+    for (uint32_t k = 0; k < 2; ++k) {
+      triangles.emplace_back(i + k, j + k, i + k + 1);
+      triangles.emplace_back(j + k, j + k + 1, i + k + 1);
+    }
+  }
+  auto mesh = AssetManager::CreateTemporaryAsset<Mesh>();
+  mesh->SetVertices(ground.GetVertexAttributes(), vertices, triangles);
+  return mesh;
+}
+
+bool EnsureIlluminationSoilContext(float soil_extension_m) {
+  if (!std::isfinite(soil_extension_m) || soil_extension_m < 0)
+    throw std::invalid_argument("soil_extension_m must be finite and nonnegative");
   const auto scene = ApplicationContext::Get().GetActiveScene();
   if (!scene) {
     EVOENGINE_ERROR("EnsureIlluminationSoilContext failed: no active scene")
@@ -447,6 +504,20 @@ bool EnsureIlluminationSoilContext() {
       EVOENGINE_LOG("Recentered ground mesh on field: local offset " << offset.x << ", " << offset.z)
     }
   }
+  auto extension = FindEntityByName(scene, "Field Soil Extension");
+  if (soil_extension_m > 0) {
+    if (!scene->IsEntityValid(extension)) {
+      extension = scene->CreateEntity("Field Soil Extension");
+      scene->SetParent(extension, ground_entity);
+    }
+    const auto outer = scene->GetOrSetPrivateComponent<MeshRenderer>(extension).lock();
+    outer->mesh = ExtendSoilBoundary(*ground_mesh, transform.GetScale(), soil_extension_m);
+    outer->material = soil_material;
+    outer->cast_shadow = true;
+    TransformGraph::CalculateTransformGraphs(scene);
+  } else if (scene->IsEntityValid(extension)) {
+    scene->DeleteEntity(extension);
+  }
   return true;
 }
 
@@ -506,14 +577,22 @@ py::dict GetIlluminationGroundState() {
         point.z > bounds.max.z + 1e-4f)
       ++outside;
   }
-  py::list corners;
-  for (const float x : {bounds.min.x, bounds.max.x})
-    for (const float z : {bounds.min.z, bounds.max.z}) {
-      const auto point = transform.TransformPoint(glm::vec3(x, 0, z));
-      corners.append(py::make_tuple(point.x, point.y, point.z));
-    }
+  const auto corners = [&](const Bound& box) {
+    py::list points;
+    for (const float x : {box.min.x, box.max.x})
+      for (const float z : {box.min.z, box.max.z}) {
+        const auto point = transform.TransformPoint(glm::vec3(x, 0, z));
+        points.append(py::make_tuple(point.x, point.y, point.z));
+      }
+    return points;
+  };
   py::dict result;
-  result["world_corners"] = corners;
+  result["world_corners"] = corners(bounds);
+  const auto extension = FindEntityByName(scene, "Field Soil Extension");
+  if (scene->IsEntityValid(extension)) {
+    const auto outer = scene->GetOrSetPrivateComponent<MeshRenderer>(extension).lock()->mesh.Get<Mesh>();
+    result["extended_world_corners"] = corners(outer->GetBound());
+  }
   result["plant_count"] = plants.size();
   result["roots_outside"] = outside;
   if (!plants.empty()) {
@@ -800,6 +879,62 @@ size_t ConfigureSorghumLsLeafMeshQuality(const float vertical_subdivision_length
   return plant_count;
 }
 
+size_t ReleaseSorghumLsFieldGeometry() {
+  auto& application = ApplicationContext::Get();
+  const auto scene = application.GetActiveScene();
+  if (!scene)
+    throw std::runtime_error("Load the sorghum project first");
+  const auto plants = scene->GetPrivateComponentOwnersList<SorghumLS>();
+  for (const auto entity : plants) {
+    if (scene->GetOrSetPrivateComponent<SorghumLS>(entity).lock()->CountPendingGeometryUpdates())
+      throw std::runtime_error("Wait for field geometry to finish publishing before releasing it");
+  }
+  GeometryStorage::WaitForPendingUploads();
+  Platform::WaitForDeviceIdle();
+
+  // Keep the meshes alive until the in-flight frames drop their references.
+  std::vector<std::shared_ptr<Mesh>> meshes;
+  for (const auto entity : plants) {
+    for (const auto child : scene->GetChildren(entity)) {
+      const auto name = scene->GetEntityName(child);
+      if (name != "Sorghum Leaves" && name != "Sorghum Internodes" && name != "Sorghum Panicle")
+        continue;
+      if (!scene->HasPrivateComponent<MeshRenderer>(child))
+        continue;
+      auto mesh = scene->GetOrSetPrivateComponent<MeshRenderer>(child).lock()->mesh.Get<Mesh>();
+      if (mesh && mesh->GetTriangleAmount())
+        meshes.emplace_back(std::move(mesh));
+      if (scene->HasPrivateComponent<BtfMeshRenderer>(child))
+        scene->GetOrSetPrivateComponent<BtfMeshRenderer>(child).lock()->mesh.Clear();
+    }
+    scene->GetOrSetPrivateComponent<SorghumLS>(entity).lock()->ClearGeometryEntities();
+  }
+  if (meshes.empty())
+    return 0;
+
+  // GeometryStorage compacts the tail on each erase. Drop the last range first.
+  std::sort(meshes.begin(), meshes.end(), [](const auto& a, const auto& b) {
+    return a->GetTriangleRange()->offset < b->GetTriangleRange()->offset;
+  });
+  const auto still_in_use = [&] {
+    return std::any_of(meshes.begin(), meshes.end(), [](const auto& mesh) {
+      return mesh.use_count() > 1;
+    });
+  };
+  for (int frame = 0; frame < Platform::GetMaxFramesInFlight() + 2 && still_in_use(); ++frame) {
+    if (!application.Loop() || application.GetActiveScene() != scene)
+      throw std::runtime_error("Scene stopped or changed during field geometry release");
+  }
+  Platform::WaitForDeviceIdle();
+  const bool retained = still_in_use();
+  const auto count = meshes.size();
+  while (!meshes.empty())
+    meshes.pop_back();
+  if (retained)
+    throw std::runtime_error("Generated sorghum meshes still have external references after field cleanup");
+  return count;
+}
+
 size_t GrowSorghumLsPlantsToAdulthood(const int seed_base, const std::string& cultivar_filter,
                                       const bool reuse_geometry_entities, const bool update_render_geometry) {
   const auto scene = ApplicationContext::Get().GetActiveScene();
@@ -926,7 +1061,7 @@ void SetSunDirection(glm::vec3 angles) {
   ray_tracer_layer->environment_properties.sun_direction = sun_direction;
 }
 
-Handle CreateParbarTopFaceSensorGroup(const uint32_t samples_per_panel) {
+Handle CreateParbarTopFaceSensorGroup(const uint32_t samples_per_panel, const bool centerline) {
   if (samples_per_panel == 0)
     throw std::invalid_argument("samples_per_panel must be positive");
   auto sensor_group_handle = PyEvoEngine::CreateRuntimeAsset("PARSensorGroup");
@@ -940,7 +1075,7 @@ Handle CreateParbarTopFaceSensorGroup(const uint32_t samples_per_panel) {
   sensors->samplers.clear();
   const auto scene = ApplicationContext::Get().GetActiveScene();
   for (const auto& panel : kParbarPanels) {
-    if (!AppendParbarPanelSamplers(scene, panel, samples_per_panel, sensors->samplers))
+    if (!AppendParbarPanelSamplers(scene, panel, samples_per_panel, centerline, sensors->samplers))
       throw std::runtime_error("Cannot construct all PARbar panels");
   }
   EVOENGINE_LOG("PARBAR top-face sensor counts: " << sensors->samplers.size())
@@ -1078,6 +1213,7 @@ py::list GetSorghumLsFieldState() {
         published_triangles += mesh->PeekTriangles().size();
     }
     const auto snapshot = plant->GetGeometrySnapshot();
+    record["panicle_triangles"] = snapshot ? snapshot->panicle_triangles.size() : 0;
     record["snapshot_triangles"] = snapshot ? snapshot->culm_triangles.size() + snapshot->leaf_triangles.size() +
                                                   snapshot->panicle_triangles.size()
                                             : 0;
@@ -1099,7 +1235,7 @@ void PyDigitalAgriculture::RegisterSorghumFieldBindings(py::module& m) {
         py::arg("runtime_package_path") = std::filesystem::path{},
         py::arg("start_scene_path") = std::filesystem::path{}, py::arg("load_project_assets") = false);
   m.def("WaitForProjectIdle", &WaitForProjectIdle, py::arg("max_frames") = 30000);
-  m.def("EnsureIlluminationSoilContext", &EnsureIlluminationSoilContext);
+  m.def("EnsureIlluminationSoilContext", &EnsureIlluminationSoilContext, py::arg("soil_extension_m") = 100.f);
   m.def("ValidateIlluminationContext", &ValidateIlluminationContext);
   m.def("GetIlluminationGroundState", &GetIlluminationGroundState);
   m.def("ConfigureSorghumLsPlantingGrid", &ConfigureSorghumLsPlantingGrid, py::arg("row_genotypes"), py::arg("columns"),
@@ -1112,22 +1248,93 @@ void PyDigitalAgriculture::RegisterSorghumFieldBindings(py::module& m) {
   m.def("ConfigureSorghumLsLeafMeshQuality", &ConfigureSorghumLsLeafMeshQuality, py::arg("vertical_subdivision_length"),
         py::arg("horizontal_subdivision_step"), py::arg("bottom_face") = false, py::arg("enable_leaf_sheath") = true,
         py::arg("regenerate_geometry") = false);
+  m.def("ReleaseSorghumLsFieldGeometry", &ReleaseSorghumLsFieldGeometry,
+        "Clear generated geometry for all SorghumLS plants between offline runs. Retain roots, advance frames as "
+        "needed, and return the released mesh count. Rebind leaf BTF after regrowth.");
   m.def("GrowSorghumLsPlantsToAdulthood", &GrowSorghumLsPlantsToAdulthood, py::arg("seed_base") = -1,
         py::arg("cultivar_filter") = "", py::arg("reuse_geometry_entities") = false,
         py::arg("update_render_geometry") = true);
   m.def("SetSunDirection", &SetSunDirection);
+  m.def(
+      "ConfigureRayTracerHosekSky",
+      [](glm::vec3 angles, float turbidity, float albedo, float scale, float gamma) {
+        const auto sun = glm::quat(glm::radians(angles)) * glm::vec3(0, 0, -1);
+        if (!(sun.y >= 0.f && turbidity >= 1.7f && turbidity <= 10.f && albedo >= 0.f && albedo <= 1.f &&
+              scale >= 0.f && gamma > 0.f))
+          throw std::invalid_argument(
+              "Expected daylight, turbidity [1.7, 10], albedo [0, 1], scale >= 0 and gamma > 0");
+        if (!PyEvoEngine::ConfigureCurrentSceneCudaOutdoorLightingForCapture(angles, 2.f * HosekSkyLut::kRadius, scale,
+                                                                             glm::vec3(1.f), scale, 0.1f, gamma))
+          return false;
+        auto& env = ApplicationContext::Get().GetLayer<RayTracerLayer>()->environment_properties;
+        env.sky_model = SkydomeModel::HosekWilkie;
+        env.turbidity = turbidity;
+        env.ground_albedo = albedo;
+        return true;
+      },
+      py::arg("sun_angles_degrees") = glm::vec3(55, 30, 0), py::arg("turbidity") = 3.f, py::arg("ground_albedo") = .5f,
+      py::arg("scale") = 1.f, py::arg("gamma") = 2.2f);
+  m.def(
+      "ConfigureRayTracerPragueSky",
+      [](glm::vec3 angles, float visibility_km, float albedo, float scale, float gamma) {
+        if (!HosekSkyLut::PragueAvailable())
+          throw std::runtime_error("Set EVOENGINE_PRAGUE_DATASET to PragueSkyModelDatasetGround.dat");
+        const auto sun = glm::quat(glm::radians(angles)) * glm::vec3(0, 0, -1);
+        if (!(sun.y >= 0.f && visibility_km >= 20.f && visibility_km <= 131.8f && albedo >= 0.f && albedo <= 1.f &&
+              scale >= 0.f && gamma > 0.f))
+          throw std::invalid_argument(
+              "Expected daylight, visibility_km [20, 131.8], albedo [0, 1], scale >= 0 and gamma > 0");
+        if (!PyEvoEngine::ConfigureCurrentSceneCudaOutdoorLightingForCapture(angles, 2.f * HosekSkyLut::kPragueRadius,
+                                                                             scale, glm::vec3(1.f), scale, 0.1f, gamma))
+          return false;
+        auto& env = ApplicationContext::Get().GetLayer<RayTracerLayer>()->environment_properties;
+        env.sky_model = SkydomeModel::Prague;
+        env.visibility_km = visibility_km;
+        env.ground_albedo = albedo;
+        return true;
+      },
+      py::arg("sun_angles_degrees") = glm::vec3(55, 30, 0), py::arg("visibility_km") = 59.4f,
+      py::arg("ground_albedo") = .5f, py::arg("scale") = 1.f, py::arg("gamma") = 2.2f);
   m.def("ConfigureRayTracerSkydome", &PyEvoEngine::ConfigureCurrentSceneCudaOutdoorLightingForCapture,
         py::arg("sun_angles_degrees") = glm::vec3(55, 30, 0),
         py::arg("sun_angular_diameter_radians") = EnvironmentProperties::kPhysicalSunAngularDiameterRadians,
         py::arg("sun_intensity") = 1.0f, py::arg("sun_color") = glm::vec3(1.0f), py::arg("skylight_intensity") = 1.0f,
         py::arg("ambient_light_intensity") = 0.1f, py::arg("gamma") = 2.2f);
-  m.def("CreateParbarTopFaceSensorGroup", &CreateParbarTopFaceSensorGroup, py::arg("samples_per_panel") = 50);
+  m.def("CreateParbarTopFaceSensorGroup", &CreateParbarTopFaceSensorGroup, py::arg("samples_per_panel") = 50,
+        py::arg("centerline") = false);
   m.def("EstimatePARSensors", &EstimatePARSensors, py::arg("sensor_group_handle"), py::arg("samples") = 128,
         py::arg("bounces") = 4, py::arg("push_normal_distance") = 0.001f, py::arg("seed") = 1,
         py::arg("hemisphere_samples") = 1, py::arg("hdr_importance_sampling") = false);
   m.def("GetParbarTopFaceSensorResults", &GetParbarTopFaceSensorResults, py::arg("sensor_group_handle"),
         py::arg("samples_per_panel") = 50);
   m.def("GetSorghumLsFieldState", &GetSorghumLsFieldState);
+  m.def(
+      "SetSorghumLsPlantSeeds",
+      [](const std::map<std::string, uint32_t>& seeds) {
+        const auto scene = ApplicationContext::Get().GetActiveScene();
+        if (!scene)
+          throw std::runtime_error("Load a field before assigning plant seeds");
+        const auto& plants = scene->GetPrivateComponentOwnersList<SorghumLS>();
+        if (seeds.size() != plants.size())
+          throw std::invalid_argument("Expected one seed per plant");
+        for (const auto entity : plants)
+          if (seeds.find(scene->GetEntityName(entity)) == seeds.end())
+            throw std::invalid_argument("Missing seed for " + scene->GetEntityName(entity));
+        for (const auto entity : plants)
+          scene->GetOrSetPrivateComponent<SorghumLS>(entity).lock()->seed = seeds.at(scene->GetEntityName(entity));
+        return plants.size();
+      },
+      py::arg("seeds"), "Assign seeds by plant name before growing with seed_base=-1.");
+  m.def("GetSorghumLsBladeBendMeasurements", [] {
+    const auto scene = ApplicationContext::Get().GetActiveScene();
+    if (!scene)
+      throw std::runtime_error("Load a grown field before measuring blade bend");
+    py::dict rows;
+    for (const auto entity : scene->GetPrivateComponentOwnersList<SorghumLS>())
+      rows[py::str(scene->GetEntityName(entity))] =
+          scene->GetOrSetPrivateComponent<SorghumLS>(entity).lock()->MeasureBladeBend();
+    return rows;
+  });
   m.def("SetSorghumLeafBtf", &SetSorghumLeafBtf, py::arg("asset_path"), py::arg("cultivar") = "", py::arg("seed") = 0,
         "Assign a measured material or group to published SorghumLS leaves and return the plant count.");
   m.def(

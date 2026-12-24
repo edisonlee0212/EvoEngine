@@ -84,11 +84,35 @@ class SorghumLeafBtfTest(unittest.TestCase):
                                "Pawaga": "ManualAssets/Descriptors/TauSeasonal/Pawaga_20210726_v8.sorghumls"}
                 self.assertEqual(evo.ConfigureSorghumLsPlantingGrid(GENOTYPES, 12, .3, 1., 0., 4.), 204)
                 self.assertEqual(evo.InstantiateSorghumLsPlantsFromPlantingMarkers(), 204)
+                with self.assertRaises(ValueError):
+                    evo.EnsureIlluminationSoilContext(-1.)
+                self.assertTrue(evo.EnsureIlluminationSoilContext(10.))
+                self.assertTrue(evo.EnsureIlluminationSoilContext(0.))
+                core = evo.GetIlluminationGroundState()
+                self.assertNotIn("extended_world_corners", core)
                 self.assertTrue(evo.EnsureIlluminationSoilContext())
+                expanded = evo.GetIlluminationGroundState()
+                self.assertEqual(expanded["world_corners"], core["world_corners"])
+                self.assertEqual(expanded["roots_outside"], 0)
+                for i in (1, 2):
+                    inner = core["world_corners"]
+                    outer = expanded["extended_world_corners"]
+                    self.assertAlmostEqual(math.dist(outer[0], outer[i]) - math.dist(inner[0], inner[i]), 200., places=3)
                 self.assertEqual(evo.ConformSorghumLsPlantsToGroundMesh(), 204)
+                seeds = {p["name"]: p["seed"] for p in evo.GetSorghumLsFieldState()}
+                replay = {name: 7000 + 2 * i for i, name in enumerate(sorted(seeds))}
+                invalid_seeds = replay.copy()
+                invalid_seeds["unknown"] = invalid_seeds.pop(max(seeds))
+                with self.assertRaises(ValueError):
+                    evo.SetSorghumLsPlantSeeds(invalid_seeds)
+                self.assertEqual({p["name"]: p["seed"] for p in evo.GetSorghumLsFieldState()}, seeds)
+                self.assertEqual(evo.SetSorghumLsPlantSeeds(replay), 204)
+                self.assertEqual({p["name"]: p["seed"] for p in evo.GetSorghumLsFieldState()}, replay)
+                self.assertEqual(evo.SetSorghumLsPlantSeeds(seeds), 204)
                 self.assertEqual(evo.SetSorghumLsGenotypeDescriptors(descriptors, False, 7101), 204)
                 self.assertEqual(evo.ConfigureSorghumLsLeafMeshQuality(.02, 4, False, True, False), 204)
                 self.assertEqual(evo.GrowSorghumLsPlantsToAdulthood(7101, "", False, True), 204)
+                self.assertEqual(set(evo.GetSorghumLsBladeBendMeasurements()), set(seeds))
                 self.assertTrue(evo.WaitForProjectIdle())
                 sun = evo.Vec3()
                 sun.x, sun.y, sun.z = 62., 75., 0.
@@ -132,6 +156,18 @@ class SorghumLeafBtfTest(unittest.TestCase):
                 self.assertEqual(evo.ClearSorghumLeafBtf(), 0)
                 self.assertEqual(set(evo.GetSorghumLeafBtfState().values()), {None})
                 self.assertEqual(ordinary, measure(4))
+                self.assertEqual(evo.SetSorghumLeafBtf("bright.btf"), 204)
+                self.assertTrue(evo.WaitForProjectIdle())
+                before = {p["name"]: p["position"] for p in evo.GetSorghumLsFieldState()}
+                self.assertGreaterEqual(evo.ReleaseSorghumLsFieldGeometry(), 2 * len(before))
+                self.assertEqual(evo.ReleaseSorghumLsFieldGeometry(), 0)
+                cleared = list(evo.GetSorghumLsFieldState())
+                self.assertEqual(before, {p["name"]: p["position"] for p in cleared})
+                self.assertFalse(any(p["has_geometry"] for p in cleared))
+                self.assertEqual(evo.GrowSorghumLsPlantsToAdulthood(7101, "", True, True), 204)
+                self.assertTrue(evo.WaitForProjectIdle())
+                self.assertEqual(evo.SetSorghumLeafBtf("bright.btf"), 204)
+                self.assertLessEqual(max(abs(a-b) for a,b in zip(bright, measure(4))), 2e-6)
                 print(f"Installed binding {evo.__file__}; synthetic bright/dark maximum probe RGB difference "
                       f"{max(abs(b-d) for b,d in zip(bright, dark)):.6f}", flush=True)
                 evo.DeleteRuntimeAsset(probes)

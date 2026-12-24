@@ -15,7 +15,7 @@ import time
 
 import numpy as np
 
-from run_tau_diurnal import GENOTYPES, PROBES, SCENE, check_probe_positions, summarize
+from run_tau_diurnal import ARCHIVED_GENOTYPES, PROBES, SCENE, check_probe_positions, summarize
 from fit_tau_parbar_supports import supported_bar_reference
 from tau_probe_processing import legacy_illumination_scalar
 
@@ -140,7 +140,7 @@ def worker(output, condition, phase):
 
     try:
         assert evo.RunLSystemSorghumProject(setting['project'], str(runtime/'Packages'), SCENE)
-        assert evo.ConfigureSorghumLsPlantingGrid(GENOTYPES, 12, .3, 1., 0., 4.) == 204
+        assert evo.ConfigureSorghumLsPlantingGrid(ARCHIVED_GENOTYPES, 12, .3, 1., 0., 4.) == 204
         assert evo.InstantiateSorghumLsPlantsFromPlantingMarkers() == 204
         assert evo.EnsureIlluminationSoilContext() and evo.ValidateIlluminationContext()
         assert evo.ConformSorghumLsPlantsToGroundMesh() == 204

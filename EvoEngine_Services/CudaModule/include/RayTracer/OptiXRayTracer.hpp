@@ -4,6 +4,7 @@
 
 #include "CUDABuffer.hpp"
 #include "CloudReprojection.cuh"
+#include "HosekSky.hpp"
 
 #include "Optix7.hpp"
 
@@ -20,9 +21,9 @@
 #include "map"
 
 #include "Enums.hpp"
-#include "VolumetricCloudSettings.hpp"
 #include "MaterialProperties.hpp"
 #include "PointCloudSample.hpp"
+#include "VolumetricCloudSettings.hpp"
 #include "VulkanInterlop.hpp"
 #include "filesystem"
 
@@ -109,6 +110,11 @@ struct EnvironmentProperties {
   static constexpr float kPhysicalSunAngularDiameterRadians = 0.00918043f;
 
   EnvironmentalLightingType environmental_lighting_type = EnvironmentalLightingType::Scene;
+  SkydomeModel sky_model = SkydomeModel::Nishita;
+  float turbidity = 3.f;
+  float visibility_km = 59.4f;
+  float ground_albedo = 0.5f;
+  const HosekSkyLut* hosek_lut = nullptr;
   float skylight_intensity = 1.0f;
   float ambient_light_intensity = 0.1f;
   float environment_rotation = 0.0f;
@@ -135,8 +141,10 @@ struct EnvironmentProperties {
   } atmosphere;
 
   [[nodiscard]] bool Changed(const EnvironmentProperties& properties) const {
-    return properties.environmental_lighting_type != environmental_lighting_type ||
-           properties.use_environmental_map != use_environmental_map || properties.light_size != light_size ||
+    return properties.environmental_lighting_type != environmental_lighting_type || properties.sky_model != sky_model ||
+           properties.turbidity != turbidity || properties.ground_albedo != ground_albedo ||
+           properties.visibility_km != visibility_km || properties.use_environmental_map != use_environmental_map ||
+           properties.light_size != light_size ||
            properties.sun_angular_diameter_radians != sun_angular_diameter_radians ||
            properties.sun_intensity != sun_intensity || properties.ambient_light_intensity != ambient_light_intensity ||
            properties.skylight_intensity != skylight_intensity ||
@@ -413,6 +421,9 @@ class OptiXRayTracer {
 #pragma region Pipeline setup
 
   std::array<std::shared_ptr<CudaImage>, 4> cloud_noise_;
+  CudaBuffer sky_buffer_;
+  glm::vec4 sky_key_{-1.f};
+  void PrepareSky(EnvironmentProperties& environment);
   void EnsureCloudNoise();
   CudaBuffer cloud_images_[2], cloud_launch_params_;
   const CameraProperties* cloud_camera_ = nullptr;

@@ -1,5 +1,6 @@
 #include "PyEvoEngine.hpp"
 #include <cmath>
+#include <fstream>
 #include "EnvironmentalLighting.hpp"
 #include "EnvironmentalLightingResolver.hpp"
 #include "EnvironmentalMap.hpp"
@@ -53,8 +54,12 @@ void RegisterCloudBindings(py::module& m) {
       .value("BroadBank", CloudFormation::BroadBank);
   py::class_<PythonCloudSettings> settings(m, "RayTracerCloudSettings", py::module_local());
   settings.def(py::init<>())
-      .def("ApplyPreset", [](PythonCloudSettings& s, CloudFormation preset) { ApplyCloudFormation(s, preset); },
-           py::arg("preset"))
+      .def(
+          "ApplyPreset",
+          [](PythonCloudSettings& s, CloudFormation preset) {
+            ApplyCloudFormation(s, preset);
+          },
+          py::arg("preset"))
       .def_readwrite("affect_illumination_probes", &PythonCloudSettings::affect_illumination_probes)
       .def_readwrite("enabled", &VolumetricCloudSettings::enabled)
       .def_readwrite("primary_step_count", &VolumetricCloudSettings::primary_step_count)
@@ -67,21 +72,28 @@ void RegisterCloudBindings(py::module& m) {
       .def_readwrite("cloud_shadow_step_count", &VolumetricCloudSettings::cloud_shadow_step_count)
       .def_readwrite("debug_visualization", &VolumetricCloudSettings::debug_visualization)
       .def_readwrite("debug_mode", &VolumetricCloudSettings::debug_mode)
-      .def_property("wind_direction", [](const PythonCloudSettings& s) {
-        return py::make_tuple(s.wind_direction.x, s.wind_direction.y);
-      }, [](PythonCloudSettings& s, const std::array<float, 2>& direction) {
-        if (!std::isfinite(direction[0]) || !std::isfinite(direction[1]))
-          throw py::value_error("wind_direction must be finite.");
-        s.wind_direction = {direction[0], direction[1]};
-      });
+      .def_property(
+          "wind_direction",
+          [](const PythonCloudSettings& s) {
+            return py::make_tuple(s.wind_direction.x, s.wind_direction.y);
+          },
+          [](PythonCloudSettings& s, const std::array<float, 2>& direction) {
+            if (!std::isfinite(direction[0]) || !std::isfinite(direction[1]))
+              throw py::value_error("wind_direction must be finite.");
+            s.wind_direction = {direction[0], direction[1]};
+          });
 
-  const auto float_field = [&](const char* name, float VolumetricCloudSettings::*member) {
-    settings.def_property(name, [member](const PythonCloudSettings& s) { return s.*member; },
-                          [member, name](PythonCloudSettings& s, float value) {
-                            if (!std::isfinite(value))
-                              throw py::value_error(std::string(name) + " must be finite.");
-                            s.*member = value;
-                          });
+  const auto float_field = [&](const char* name, float VolumetricCloudSettings::* member) {
+    settings.def_property(
+        name,
+        [member](const PythonCloudSettings& s) {
+          return s.*member;
+        },
+        [member, name](PythonCloudSettings& s, float value) {
+          if (!std::isfinite(value))
+            throw py::value_error(std::string(name) + " must be finite.");
+          s.*member = value;
+        });
   };
   float_field("coverage", &VolumetricCloudSettings::coverage);
   float_field("density", &VolumetricCloudSettings::density);
@@ -103,13 +115,19 @@ void RegisterCloudBindings(py::module& m) {
   float_field("temporal_blend_factor", &VolumetricCloudSettings::temporal_blend_factor);
   float_field("cloud_shadow_strength", &VolumetricCloudSettings::cloud_shadow_strength);
 
-  m.def("GetRayTracerCloudSettings", [] {
-    const auto layer = GetCloudLayer();
-    return PythonCloudSettings{layer->viewport_clouds, layer->clouds_affect_illumination};
-  }, "Return a detached copy of the active ray tracer layer's cloud settings.");
-  m.def("SetRayTracerCloudSettings", [](const PythonCloudSettings& s) {
-    GetCloudLayer()->SetCloudSettings(s, s.affect_illumination_probes);
-  }, py::arg("settings"), "Clamp and apply cloud settings to the active ray tracer layer.");
+  m.def(
+      "GetRayTracerCloudSettings",
+      [] {
+        const auto layer = GetCloudLayer();
+        return PythonCloudSettings{layer->viewport_clouds, layer->clouds_affect_illumination};
+      },
+      "Return a detached copy of the active ray tracer layer's cloud settings.");
+  m.def(
+      "SetRayTracerCloudSettings",
+      [](const PythonCloudSettings& s) {
+        GetCloudLayer()->SetCloudSettings(s, s.affect_illumination_probes);
+      },
+      py::arg("settings"), "Clamp and apply cloud settings to the active ray tracer layer.");
 }
 #endif
 
@@ -243,6 +261,7 @@ bool PyEvoEngine::ConfigureCurrentSceneCudaOutdoorLightingForCapture(
   }
   auto& environment = layer->environment_properties;
   environment.environmental_lighting_type = EnvironmentalLightingType::Skydome;
+  environment.sky_model = SkydomeModel::Nishita;
   environment.sun_direction = glm::quat(glm::radians(sun_euler_degrees)) * glm::vec3(0.0f, 0.0f, -1.0f);
   environment.sun_angular_diameter_radians = glm::clamp(sun_angular_diameter_radians, 0.0f, glm::pi<float>());
   environment.sun_intensity = std::max(0.0f, sun_intensity);
@@ -256,8 +275,9 @@ bool PyEvoEngine::ConfigureCurrentSceneCudaOutdoorLightingForCapture(
 #endif
 }
 
-bool PyEvoEngine::ConfigureCurrentSceneCudaEnvironmentMapForCapture(
-    const std::filesystem::path& hdr_path, const float intensity, const float rotation_degrees, const float gamma) {
+bool PyEvoEngine::ConfigureCurrentSceneCudaEnvironmentMapForCapture(const std::filesystem::path& hdr_path,
+                                                                    const float intensity, const float rotation_degrees,
+                                                                    const float gamma) {
 #ifdef CUDA_MODULE_SERVICE
   struct EnvironmentMapCache {
     std::filesystem::path path;
@@ -279,32 +299,36 @@ bool PyEvoEngine::ConfigureCurrentSceneCudaEnvironmentMapForCapture(
 
   std::error_code error;
   const auto path = std::filesystem::weakly_canonical(std::filesystem::absolute(hdr_path), error);
-  if (error) return false;
+  if (error)
+    return false;
   const auto write_time = std::filesystem::last_write_time(path, error);
-  if (error) return false;
+  if (error)
+    return false;
   const auto size = std::filesystem::file_size(path, error);
-  if (error) return false;
+  if (error)
+    return false;
 
   auto map = cache.map.lock();
   auto lighting = cache.lighting.lock();
   const auto active_lighting = scene->environmental_lighting.Get<EnvironmentalLighting>();
   const auto cubemap = map ? map->environment_cubemap.Get<Cubemap>() : nullptr;
   const auto pdf = map ? map->environment_pdf_texture.Get<Texture2D>() : nullptr;
-  const bool reuse = cache.path == path && cache.write_time == write_time && cache.size == size &&
-                     cache.scene.lock() == scene && cache.layer.lock() == layer && lighting &&
-                     lighting == active_lighting && map &&
-                     lighting->indirect_environment_source.environmental_map.Get<EnvironmentalMap>() == map &&
-                     cubemap && cubemap->GetResolution() > 0 && pdf && pdf->GetResolution().x > 0 &&
-                     pdf->GetResolution().y > 0 && layer->environmental_map_handle == map->GetHandle() &&
-                     layer->environment_cubemap_handle == cubemap->GetHandle() && layer->environmental_map_image &&
-                     layer->environment_properties.use_environmental_map &&
-                     layer->environment_properties.environmental_map != 0;
+  const bool reuse =
+      cache.path == path && cache.write_time == write_time && cache.size == size && cache.scene.lock() == scene &&
+      cache.layer.lock() == layer && lighting && lighting == active_lighting && map &&
+      lighting->indirect_environment_source.environmental_map.Get<EnvironmentalMap>() == map && cubemap &&
+      cubemap->GetResolution() > 0 && pdf && pdf->GetResolution().x > 0 && pdf->GetResolution().y > 0 &&
+      layer->environmental_map_handle == map->GetHandle() &&
+      layer->environment_cubemap_handle == cubemap->GetHandle() && layer->environmental_map_image &&
+      layer->environment_properties.use_environmental_map && layer->environment_properties.environmental_map != 0;
   if (!reuse) {
     const auto texture = AssetManager::CreateTemporaryAsset<Texture2D>();
-    if (!texture->Import(path)) return false;
+    if (!texture->Import(path))
+      return false;
     map = AssetManager::CreateTemporaryAsset<EnvironmentalMap>();
     map->ConstructFromTexture2D(texture);
-    if (!map->environment_cubemap.Get<Cubemap>() || !map->environment_pdf_texture.Get<Texture2D>()) return false;
+    if (!map->environment_cubemap.Get<Cubemap>() || !map->environment_pdf_texture.Get<Texture2D>())
+      return false;
     lighting = AssetManager::CreateTemporaryAsset<EnvironmentalLighting>();
     cache = {path, write_time, size, scene, layer, map, lighting};
   }
@@ -527,7 +551,14 @@ bool PyEvoEngine::CaptureCurrentSceneCuda(const int resolution_x, const int reso
   if (const auto parent = output_path.parent_path(); !parent.empty()) {
     std::filesystem::create_directories(parent);
   }
-  camera->render_texture->StoreToPng(output_path);
+  if (output_path.extension() == ".rgba32f") {
+    std::vector<glm::vec4> pixels;
+    camera->render_texture->GetRgbaChannelData(pixels);
+    std::ofstream file(output_path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(pixels.data()), pixels.size() * sizeof(glm::vec4));
+  } else {
+    camera->render_texture->StoreToPng(output_path);
+  }
   const bool success = std::filesystem::exists(output_path) && std::filesystem::file_size(output_path) > 0;
   camera.reset();
   scene->DeleteEntity(camera_entity);

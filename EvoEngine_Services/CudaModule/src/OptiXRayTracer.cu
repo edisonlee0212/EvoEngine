@@ -180,14 +180,55 @@ void CameraProperties::SetMaxDistance(const float value) {
   modified = true;
 }
 
+void OptiXRayTracer::PrepareSky(EnvironmentProperties &env) {
+  env.hosek_lut = nullptr;
+  if (env.environmental_lighting_type != EnvironmentalLightingType::Skydome || env.sky_model == SkydomeModel::Nishita ||
+      env.sun_direction.y < 0.f)
+    return;
+  const bool prague = env.sky_model == SkydomeModel::Prague;
+  const glm::vec4 key(glm::asin(glm::clamp(env.sun_direction.y, 0.f, 1.f)),
+                      prague ? glm::clamp(env.visibility_km, 20.f, 131.8f) : glm::clamp(env.turbidity, 1.7f, 10.f),
+                      glm::clamp(env.ground_albedo, 0.f, 1.f), static_cast<float>(env.sky_model));
+  if (sky_key_ != key) {
+    auto lut = std::make_unique<HosekSkyLut>();
+    if (prague)
+      lut->BuildPrague(key.x, key.y, key.z);
+    else
+      lut->Build(key.x, key.y, key.z);
+    sky_buffer_.Upload(lut.get(), 1);
+    sky_key_ = key;
+  }
+  env.hosek_lut = static_cast<const HosekSkyLut *>(sky_buffer_.d_ptr);
+}
+
 void EnvironmentProperties::DrawGui() {
-  static int type = 0;
+  int type = static_cast<int>(environmental_lighting_type);
   const char *environmental_lighting_types[]{"Scene", "Skydome", "SingleLightSource"};
   if (ImGui::Combo("Environment Lighting", &type, environmental_lighting_types,
                    IM_ARRAYSIZE(environmental_lighting_types))) {
     environmental_lighting_type = static_cast<EnvironmentalLightingType>(type);
   }
   if (environmental_lighting_type == EnvironmentalLightingType::Skydome) {
+    int model = static_cast<int>(sky_model);
+    if (ImGui::Combo("Sky model", &model, "Nishita\0Hosek-Wilkie (makesky)\0Prague (ground)\0"))
+      sky_model = static_cast<SkydomeModel>(model);
+    static auto angles = glm::vec3(90, 0, 0);
+    if (ImGui::DragFloat3("Sun angle", &angles.x, 1.0f))
+      sun_direction = glm::quat(glm::radians(angles)) * glm::vec3(0, 0, -1);
+    if (sky_model != SkydomeModel::Nishita) {
+      if (sky_model == SkydomeModel::Prague) {
+        if (!HosekSkyLut::PragueAvailable()) {
+          ImGui::TextUnformatted("Set EVOENGINE_PRAGUE_DATASET to the Prague ground dataset");
+          sky_model = SkydomeModel::Nishita;
+          return;
+        }
+        ImGui::SliderFloat("Visibility (km)", &visibility_km, 20.f, 131.8f);
+      } else {
+        ImGui::SliderFloat("Turbidity", &turbidity, 1.7f, 10.f);
+      }
+      ImGui::SliderFloat("Ground albedo", &ground_albedo, 0.f, 1.f);
+      return;
+    }
     if (ImGui::TreeNodeEx("Atmosphere Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
       if (ImGui::DragFloat("Earth Radius (km)", &atmosphere.earth_radius, 1.0f, 0.0f,
                            atmosphere.atmosphere_radius - 1.0f)) {
@@ -212,10 +253,6 @@ void EnvironmentProperties::DrawGui() {
       }
       if (ImGui::DragInt("Samples light", &atmosphere.num_samples_light, 1, 128)) {
         atmosphere.num_samples_light = glm::clamp(atmosphere.num_samples_light, 1, 128);
-      }
-      static auto angles = glm::vec3(90, 0, 0);
-      if (ImGui::DragFloat3("Sun angle", &angles.x, 1.0f)) {
-        sun_direction = glm::quat(glm::radians(angles)) * glm::vec3(0, 0, -1);
       }
       ImGui::TreePop();
     }
@@ -260,7 +297,8 @@ static std::shared_ptr<CudaImage> UploadCloudNoise(const CloudNoiseTexture &sour
   auto image = std::make_shared<CudaImage>();
   const auto format = cudaCreateChannelDesc<uchar4>();
   const auto n = source.width;
-  CUDA_CHECK(MallocMipmappedArray(&image->mipmapped_image_array, &format, make_cudaExtent(n, n, source.volume ? n : 0), 1));
+  CUDA_CHECK(
+      MallocMipmappedArray(&image->mipmapped_image_array, &format, make_cudaExtent(n, n, source.volume ? n : 0), 1));
   CUDA_CHECK(GetMipmappedArrayLevel(&image->base_image_array, image->mipmapped_image_array, 0));
   cudaMemcpy3DParms copy{};
   copy.srcPtr = make_cudaPitchedPtr(const_cast<uint8_t *>(source.rgba.data()), n * sizeof(uchar4), n, n);
@@ -377,7 +415,8 @@ bool OptiXRayTracer::RenderToCamera(const EnvironmentProperties &environment_pro
     camera_properties.target_frame.frame_id = 0;
   }
 #pragma region Upload parameters
-  RenderCloudFrame(camera_properties, environment_properties);
+  PrepareSky(camera_rendering_launch_params_.ray_tracer_properties.environment);
+  RenderCloudFrame(camera_properties, camera_rendering_launch_params_.ray_tracer_properties.environment);
   camera_rendering_pipeline_.launch_params_buffer.Upload(&camera_rendering_launch_params_, 1);
   camera_rendering_launch_params_.camera_properties.target_frame.frame_id++;
   camera_properties.target_frame.frame_id++;
@@ -584,6 +623,7 @@ void OptiXRayTracer::EstimateIllumination(const size_t &size, const EnvironmentP
   illumination_estimation_launch_params_.push_normal_distance = push_normal_distance;
   illumination_estimation_launch_params_.size = size;
   illumination_estimation_launch_params_.ray_tracer_properties.environment = environment_properties;
+  PrepareSky(illumination_estimation_launch_params_.ray_tracer_properties.environment);
   illumination_estimation_launch_params_.ray_tracer_properties.ray_properties = ray_properties;
   illumination_estimation_launch_params_.light_probes =
       reinterpret_cast<IlluminationSampler<glm::vec3> *>(light_probes.DevicePointer());
@@ -661,6 +701,7 @@ OptiXRayTracer::OptiXRayTracer() {
 }
 
 OptiXRayTracer::~OptiXRayTracer() {
+  sky_buffer_.Free();
   cloud_images_[0].Free();
   cloud_images_[1].Free();
   cloud_launch_params_.Free();

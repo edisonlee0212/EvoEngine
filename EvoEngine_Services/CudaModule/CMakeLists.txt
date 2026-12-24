@@ -65,15 +65,21 @@ add_custom_command(
   VERBATIM)
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
 set(ray_hit_headers ${RAY_TRACER_DIRECTORY}/include/RayTracer/RayFunctions.cuh
+                   ${RAY_TRACER_DIRECTORY}/include/RayTracer/Environment.cuh
+                   ${RAY_TRACER_DIRECTORY}/include/RayTracer/RayTracerUtilities.cuh
+                   ${RAY_TRACER_DIRECTORY}/include/RayTracer/OptiXRayTracer.hpp
+                   ${RAY_TRACER_DIRECTORY}/include/RayTracer/HosekSky.hpp
                    ${RAY_TRACER_DIRECTORY}/include/RayTracer/RayDataDefinations.hpp
                    ${RAY_TRACER_DIRECTORY}/include/MLVQ/CIELab.cuh
                    ${RAY_TRACER_DIRECTORY}/include/MLVQ/SharedCoordinates.cuh)
 cuda_compile_and_embed(camera_rendering_ptx ${RAY_TRACER_DIRECTORY}/src/ptx/CameraRendering.cu ${cloud_cuda_header} ${RAY_TRACER_DIRECTORY}/src/ptx/OptixCloud.cuh ${ray_hit_headers})
 cuda_compile_and_embed(illumination_estimation_ptx ${RAY_TRACER_DIRECTORY}/src/ptx/IlluminationEstimation.cu ${cloud_cuda_header} ${RAY_TRACER_DIRECTORY}/src/ptx/OptixCloud.cuh ${ray_hit_headers})
-cuda_compile_and_embed(point_cloud_scanning_ptx ${RAY_TRACER_DIRECTORY}/src/ptx/PointCloudScanning.cu ${RAY_TRACER_DIRECTORY}/include/RayTracer/RayDataDefinations.hpp)
+cuda_compile_and_embed(point_cloud_scanning_ptx ${RAY_TRACER_DIRECTORY}/src/ptx/PointCloudScanning.cu ${ray_hit_headers})
 
 add_library(CudaModuleService
 	STATIC
+	third_party/ArHosek/ArHosekSkyModel.c
+	third_party/PragueSky/PragueSkyModel.cpp
 	${cloud_cuda_header}
 	#Default
 	${camera_rendering_ptx}
@@ -87,6 +93,14 @@ add_library(CudaModuleService
 	)
 
 set_property(TARGET CudaModuleService PROPERTY CUDA_ARCHITECTURES 75-real 120-real 75-virtual)
+install(FILES third_party/ArHosek/LICENSE.txt third_party/ArHosek/LICENSE-pbrt.txt
+        DESTINATION share/licenses/ArHosek)
+set(PRAGUE_SKY_DATASET "${CMAKE_SOURCE_DIR}/out/prague/PragueSkyModelDatasetGround.dat"
+    CACHE FILEPATH "Path to the Prague ground sky dataset")
+set_source_files_properties(src/PragueSky.cpp PROPERTIES COMPILE_DEFINITIONS
+    "PRAGUE_SKY_DATASET=\"${PRAGUE_SKY_DATASET}\"")
+install(FILES third_party/PragueSky/LICENSE.txt third_party/PragueSky/README.md DESTINATION share/licenses/PragueSky)
+install(FILES "${PRAGUE_SKY_DATASET}" DESTINATION share/PragueSky RENAME PragueSkyModelDatasetGround.dat OPTIONAL)
 
 if (NOT WIN32)
 	message(STATUS CUDALIB=${CUDA_TOOLKIT_ROOT_DIR})

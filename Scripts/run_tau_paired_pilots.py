@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from fit_tau_parbar_supports import matrix_entry, read_scene
-from run_tau_diurnal import GENOTYPES, SCENE
+from run_tau_diurnal import ARCHIVED_GENOTYPES, SCENE
 from tau_probe_processing import legacy_illumination_scalar
 
 ROOT = next(p for p in Path(__file__).resolve().parents if (p/'PythonBinding/src/PySorghumField.cpp').is_file())
@@ -149,7 +149,7 @@ def load_engine(runtime):
 
 def grow(evo, project, runtime, meta, seed):
     assert evo.RunLSystemSorghumProject(str(project), str(runtime/'Packages'), SCENE)
-    assert evo.ConfigureSorghumLsPlantingGrid(GENOTYPES, 12, .3, 1., 0., 4.) == 204
+    assert evo.ConfigureSorghumLsPlantingGrid(ARCHIVED_GENOTYPES, 12, .3, 1., 0., 4.) == 204
     assert evo.InstantiateSorghumLsPlantsFromPlantingMarkers() == 204
     assert evo.EnsureIlluminationSoilContext() and evo.ValidateIlluminationContext()
     assert evo.ConformSorghumLsPlantsToGroundMesh() == 204

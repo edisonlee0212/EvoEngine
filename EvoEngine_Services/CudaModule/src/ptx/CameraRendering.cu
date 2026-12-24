@@ -19,14 +19,14 @@ static __forceinline__ __device__ void RenderCloudTexel(const CameraRenderingLau
   Random random;
   random.Init(index, frame.sequence);
   float distance;
-  auto cloud = EvaluateCloud(params, CloudFloat3(origin), CloudFloat3(direction), s.max_march_distance,
-                             random(), glm::vec4(0.f), false, false, glm::vec4(0.f), distance, true,
-                             s.debug_visualization ? s.debug_mode : 0, 0.f);
+  auto cloud =
+      EvaluateCloud(params, CloudFloat3(origin), CloudFloat3(direction), s.max_march_distance, random(), glm::vec4(0.f),
+                    false, false, glm::vec4(0.f), distance, true, s.debug_visualization ? s.debug_mode : 0, 0.f);
   const auto world = origin + direction * distance;
   glm::vec2 previous_uv;
   if (frame.previous && distance > 0.f && ProjectCloudUv(frame.previous_view_projection, world, previous_uv)) {
-    const auto history = FilterCloud(frame.previous, frame.size, previous_uv, cloud,
-                                     glm::distance(world, frame.previous_origin));
+    const auto history =
+        FilterCloud(frame.previous, frame.size, previous_uv, cloud, glm::distance(world, frame.previous_origin));
     cloud = glm::mix(cloud, history, s.temporal_blend_factor);
   }
   frame.current[index] = {cloud, distance > 0.f ? glm::distance(world, camera.camera_position) : 0.f};
@@ -118,15 +118,19 @@ extern "C" __global__ void __raygen__CR() {
                static_cast<int>(RayType::RayTypeCount),  // SBT stride
                static_cast<int>(RayType::Radiance),      // missSBTIndex
                u0, u1);
-    const auto &params = cameraRenderingLaunchParams;
+    const auto& params = cameraRenderingLaunchParams;
     const bool hit = camera_ray_data.hit_count > 0;
+    // Only the camera sees the disk on a miss. Transport paths already sample it explicitly.
+    const auto& env = params.ray_tracer_properties.environment;
+    if (!hit && env.hosek_lut)
+      camera_ray_data.energy += env.hosek_lut->Direct(rayDir, env.sun_direction) * env.sun_intensity * env.sun_color;
     glm::vec4 color(0.0f);
     if (hit || params.camera_properties.background_type == BackgroundType::Environment)
       color = glm::vec4(camera_ray_data.energy, 1.0f);
     else if (params.camera_properties.background_type == BackgroundType::Color)
       color = params.camera_properties.background_color;
 
-    const auto &s = params.clouds;
+    const auto& s = params.clouds;
     if (s.enabled && params.camera_properties.output_type == OutputType::Color) {
       const float distance = hit ? glm::distance(aperturePoint, camera_ray_data.position) : s.max_march_distance;
       const auto& frame = params.cloud_frame;
@@ -142,13 +146,13 @@ extern "C" __global__ void __raygen__CR() {
             use_cache = ProjectCloudUv(frame.view_projection, aperturePoint + rayDir * depth, uv);
         }
       }
-      const glm::vec4 cached = use_cache ? FilterCloud(frame.current, frame.size, uv, glm::vec4(0, 0, 0, 1))
-                                         : glm::vec4(0.f);
+      const glm::vec4 cached =
+          use_cache ? FilterCloud(frame.current, frame.size, uv, glm::vec4(0, 0, 0, 1)) : glm::vec4(0.f);
       auto cloud_random = camera_ray_data.random;
       const float cloud_jitter = (sampleID + cloud_random()) / samples;
       float unused_depth;
-      color = EvaluateCloud(params, rayOrigin, rayDirection, distance, cloud_jitter, color, hit,
-                            use_cache, cached, unused_depth, false, s.debug_visualization ? s.debug_mode : 0,
+      color = EvaluateCloud(params, rayOrigin, rayDirection, distance, cloud_jitter, color, hit, use_cache, cached,
+                            unused_depth, false, s.debug_visualization ? s.debug_mode : 0,
                             s.enable_cloud_shadows ? s.cloud_shadow_strength : 0.f);
     }
     pixel_color += color;

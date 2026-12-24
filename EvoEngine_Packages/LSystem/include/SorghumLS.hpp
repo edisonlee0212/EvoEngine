@@ -6,6 +6,7 @@
 #include "SorghumGrowthModel.hpp"
 #include "SorghumLeafMesh.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 
@@ -108,6 +109,8 @@ class SorghumLS final : public LSystemComponentBase<SorghumLS> {
     return 0.0f;
   }
 
+  // Per live blade: rank, sampled length/width, change in centerline length, greatest width change, tip shift (m).
+  [[nodiscard]] std::vector<std::array<double, 6>> MeasureBladeBend() const;
   void GenerateGeometryEntities(bool uncapped_growth = false, bool reuse_geometry_entities = false);
   [[nodiscard]] std::shared_ptr<const SorghumGeometrySnapshot> GenerateGeometrySnapshot(bool uncapped_growth = false,
                                                                                         uint32_t max_growth_steps = 0);

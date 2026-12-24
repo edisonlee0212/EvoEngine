@@ -85,7 +85,7 @@ def execute(config, condition, seed, controls=False):
     root.parent.mkdir(parents=True,exist_ok=True)
     desc = config['descriptors'][condition]
     command = [str(PYTHON),str(WORKER),'--module-dir',config['runtime'],'--project',config['project'],
-               '--sun-csv',config['sun_csv'],'--seed',str(seed),'--samples','128','--bounces','4',
+               '--sun-csv',config['sun_csv'],'--seed',str(seed),'--samples','128','--bounces','4','--archived-rows',
                '--btx-descriptor',Path(desc['BTX']).name,'--pawaga-descriptor',Path(desc['Pawaga']).name,
                '--output',str(root)]
     with root.with_suffix('.log').open('w') as log:

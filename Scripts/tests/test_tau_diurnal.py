@@ -11,6 +11,12 @@ spec.loader.exec_module(tau)
 
 
 class TauSummaryTest(unittest.TestCase):
+    def test_station_rows_and_historical_replay(self):
+        self.assertEqual(tau.GENOTYPES[4:12], ['BTX'] * 4 + ['Pawaga'] * 4)
+        self.assertEqual(tau.ARCHIVED_GENOTYPES[4:12], ['BTX'] * 4 + ['Pawaga'] * 3 + ['BTX'])
+        for rows in (tau.GENOTYPES, tau.ARCHIVED_GENOTYPES):
+            self.assertEqual((len(rows), rows.count('BTX'), rows.count('Pawaga')), (17, 8, 9))
+
     def records(self):
         return [SimpleNamespace(cultivar=g, sensor_bar_level=level, energy=SimpleNamespace(x=value,y=value,z=value))
                 for g in ('BTX', 'Pawaga') for level in ('top', 'middle', 'bottom')

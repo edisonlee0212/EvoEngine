@@ -426,6 +426,39 @@ void ApplyLeafStaticDeformation(SorghumSpline& spline, const size_t blade_start_
   }
 }
 
+// Rotate original blade edges before accumulating positions, preserving their lengths and transverse profiles.
+void ApplyRankHeightBend(SorghumSpline& spline, size_t collar, const SorghumLeaf& leaf,
+                         const SampledSorghumParams& params, float collar_y, const glm::vec3& axis) {
+  const auto angles = params.leaf_rank_height_bend_degrees;
+  if (angles == glm::vec3(0.0f) || collar >= spline.segments.size())
+    return;
+  const float rank = ComputeSorghumAxisRankPosition(leaf.rank, leaf.axis_phytomer_count);
+  const float height = glm::clamp(collar_y / params.leaf_bend_reference_height_m, 0.0f, 1.0f);
+  const float layer = 0.5f * (rank + height);
+  const float tip =
+      layer < 0.5f ? glm::mix(angles.x, angles.y, 2.0f * layer) : glm::mix(angles.y, angles.z, 2.0f * layer - 1.0f);
+  if (tip == 0.0f)
+    return;
+  float arc_length = 0.0f;
+  for (size_t i = collar + 1; i < spline.segments.size(); ++i)
+    arc_length += glm::distance(spline.segments[i].position, spline.segments[i - 1].position);
+  if (arc_length <= 1.0e-6f)
+    return;
+  const float growth = glm::clamp(leaf.blade_length / std::max(1.0e-6f, leaf.target_blade_length), 0.0f, 1.0f);
+  glm::vec3 original = spline.segments[collar].position;
+  float travelled = 0.0f;
+  for (size_t i = collar + 1; i < spline.segments.size(); ++i) {
+    auto& seg = spline.segments[i];
+    const glm::vec3 edge = seg.position - original;
+    original = seg.position;
+    travelled += glm::length(edge);
+    const float angle = glm::radians(tip * growth * glm::smoothstep(0.15f, 1.0f, travelled / arc_length));
+    seg.position = spline.segments[i - 1].position + glm::rotate(edge, angle, axis);
+    seg.front = glm::rotate(seg.front, angle, axis);
+    seg.up = glm::rotate(seg.up, angle, axis);
+  }
+}
+
 glm::vec3 EvaluateLeafBaseTint(const SorghumLeaf& leaf) {
   const float rank = ComputeSorghumAxisRankPosition(leaf.rank, leaf.axis_phytomer_count);
   const glm::vec3 basal(0.78f, 0.90f, 0.72f);
@@ -979,6 +1012,7 @@ void l_system_package::BuildLeafSplineFromState(const SorghumLeaf& leaf, const S
   }
   ApplyLeafGravity(out_spline, blade_start_index, leaf, params, settings, leaf_left);
   ApplyLeafStaticDeformation(out_spline, blade_start_index, leaf, params);
+  ApplyRankHeightBend(out_spline, blade_start_index, leaf, params, anchor.position.y, leaf_left);
 }
 
 void l_system_package::GenerateBladeGeometry(const SorghumSpline& spline, const SorghumLeaf& leaf,

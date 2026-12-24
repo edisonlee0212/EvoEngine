@@ -178,7 +178,12 @@ static __forceinline__ __device__ glm::vec3 CalculateEnvironmentSourceRadiance(
       environmentalLightColor *= environment.skylight_intensity;
       break;
     case EnvironmentalLightingType::Skydome:
-      environmentalLightColor = NishitaSkyIncidentLight(position, rayDir, environment);
+      if (environment.sky_model != SkydomeModel::Nishita)
+        environmentalLightColor = environment.hosek_lut
+                                      ? environment.hosek_lut->Scattered(rayDir, environment.sun_direction)
+                                      : glm::vec3(0.f);
+      else
+        environmentalLightColor = NishitaSkyIncidentLight(position, rayDir, environment);
       environmentalLightColor *= environment.skylight_intensity;
       break;
     case EnvironmentalLightingType::SingleLightSource:

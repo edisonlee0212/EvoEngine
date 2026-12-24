@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from run_tau_diurnal import GENOTYPES, SCENE
+from run_tau_diurnal import ARCHIVED_GENOTYPES, SCENE
 from run_tau_paired_pilots import BASE, DATES, G, LEVELS, RGB, SEEDS, baseline
 from tau_probe_processing import legacy_illumination_scalar
 
@@ -164,7 +164,7 @@ def grow(evo, project: Path, metadata: dict, seed: int) -> list[dict]:
     if not evo.RunLSystemSorghumProject(str(project), str(MODULE_DIR / "Packages"), SCENE):
         raise RuntimeError("Project initialization failed")
     checks = [
-        (evo.ConfigureSorghumLsPlantingGrid(GENOTYPES, 12, .3, 1., 0., 4.), 204, "planting grid"),
+        (evo.ConfigureSorghumLsPlantingGrid(ARCHIVED_GENOTYPES, 12, .3, 1., 0., 4.), 204, "planting grid"),
         (evo.InstantiateSorghumLsPlantsFromPlantingMarkers(), 204, "plant instantiation"),
     ]
     if any(actual != expected for actual, expected, _ in checks):

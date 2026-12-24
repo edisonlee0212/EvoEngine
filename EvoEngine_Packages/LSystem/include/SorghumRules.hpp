@@ -63,8 +63,10 @@ struct SampledSorghumParams {
   evo_engine::PlottedDistribution<float> leaf_roll_angle;  ///< (deg) extra azimuth on top of distichous base
   evo_engine::PlottedDistribution<float> leaf_curling;     ///< (deg) per SorghumLeafState
   evo_engine::PlottedDistribution<float> leaf_bending;     ///< (deg)
-  evo_engine::PlottedDistribution<float> leaf_waviness;    ///< amplitude
-  float leaf_waviness_frequency = 8.0f;                    ///< constant cycles/length
+  glm::vec3 leaf_rank_height_bend_degrees{0.0f};
+  float leaf_bend_reference_height_m = 1.5f;
+  evo_engine::PlottedDistribution<float> leaf_waviness;  ///< amplitude
+  float leaf_waviness_frequency = 8.0f;                  ///< constant cycles/length
   evo_engine::PlottedDistribution<float> leaf_waviness_width_fraction;
   float leaf_waviness_wavelength_m = 0.0f;
   float leaf_centerline_waviness_fraction = 0.0f;

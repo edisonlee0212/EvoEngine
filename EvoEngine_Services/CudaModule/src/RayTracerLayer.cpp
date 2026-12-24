@@ -42,8 +42,8 @@ bool DrawViewportCloudSettings(VolumetricCloudSettings& s) {
   ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.38f);
   changed |= ImGui::SliderFloat("Cloud coverage", &s.coverage, 0.f, 1.f);
   changed |= ImGui::SliderFloat("Density", &s.density, 0.f, 10.f);
-  changed |= ImGui::SliderFloat("Extinction scale", &s.extinction_scale, 0.00001f, 1.f, "%.5f",
-                                ImGuiSliderFlags_Logarithmic);
+  changed |=
+      ImGui::SliderFloat("Extinction scale", &s.extinction_scale, 0.00001f, 1.f, "%.5f", ImGuiSliderFlags_Logarithmic);
   changed |= ImGui::DragFloat("Bottom altitude", &s.bottom_altitude, 1.f);
   changed |= ImGui::DragFloat("Top altitude", &s.top_altitude, 1.f);
   changed |= ImGui::SliderFloat("Cloud type (stratus to cumulus)", &s.cloud_type, 0.f, 1.f);
@@ -90,7 +90,7 @@ bool DrawViewportCloudSettings(VolumetricCloudSettings& s) {
   if (ImGui::TreeNode("Diagnostics")) {
     changed |= ImGui::Checkbox("Debug visualization", &s.debug_visualization);
     if (s.debug_visualization) {
-      const char* modes[] = {"Composite", "Mean density", "Transmittance", "March distance",
+      const char* modes[] = {"Composite",  "Mean density",   "Transmittance",   "March distance",
                              "Base shape", "Detail erosion", "Weather coverage"};
       changed |= ImGui::Combo("Debug view", &s.debug_mode, modes, IM_ARRAYSIZE(modes));
     }
@@ -211,11 +211,96 @@ bool InspectPrefabFieldWithIllumination(InspectorContext& context, PrefabField& 
 }
 }  // namespace
 
+template <typename ImportTexture>
+static bool SyncMaterial(RayTracedMaterial& ray_tracer_material, const std::shared_ptr<Material>& material,
+                         ImportTexture import_texture) {
+  bool changed = false;
+  if (ray_tracer_material.material_type == MaterialType::Default && material->vertex_color_only) {
+    changed = true;
+    ray_tracer_material.material_type = MaterialType::VertexColor;
+  } else if (ray_tracer_material.material_type == MaterialType::VertexColor && !material->vertex_color_only) {
+    changed = true;
+    ray_tracer_material.material_type = MaterialType::Default;
+  }
+
+  if (changed || ray_tracer_material.version != material->GetVersion()) {
+    ray_tracer_material.handle = material->GetHandle();
+    ray_tracer_material.version = material->GetVersion();
+    const auto& source = material->material_data.shade_material;
+    auto& destination = ray_tracer_material.material_properties;
+    destination.albedo_color = glm::vec3(source.pbr_base_color_factor);
+    destination.metallic = source.pbr_metallic_factor;
+    destination.roughness = source.pbr_roughness_factor;
+#if MAT_EXT_SPECULAR
+    destination.specular = source.specular_factor;
+    destination.specular_tint =
+        1.0f - std::min(source.specular_color_factor.x,
+                        std::min(source.specular_color_factor.y, source.specular_color_factor.z));
+#endif
+#if MAT_EXT_CLEARCOAT
+    destination.clear_coat = source.clearcoat_factor;
+    destination.clear_coat_roughness = source.clearcoat_roughness;
+#endif
+#if MAT_EXT_IOR
+    destination.ior = source.ior;
+#endif
+#if MAT_EXT_TRANSMISSION
+    destination.transmission = source.transmission_factor;
+#endif
+#if MAT_EXT_SHEEN
+    destination.sheen =
+        std::max(source.sheen_color_factor.x, std::max(source.sheen_color_factor.y, source.sheen_color_factor.z));
+    destination.sheen_tint = source.sheen_roughness_factor;
+#endif
+    destination.emission =
+        std::max(source.emissive_factor.x, std::max(source.emissive_factor.y, source.emissive_factor.z));
+
+    if (const auto albedo_texture = material->GetTexture(&GltfShadeMaterial::pbr_base_color_texture);
+        albedo_texture && albedo_texture->GetVkImage() != VK_NULL_HANDLE) {
+      ray_tracer_material.albedo_texture = import_texture(albedo_texture);
+    } else {
+      ray_tracer_material.albedo_texture = nullptr;
+    }
+    if (const auto normal_texture = material->GetTexture(&GltfShadeMaterial::normal_texture);
+        normal_texture && normal_texture->GetVkImage() != VK_NULL_HANDLE) {
+      ray_tracer_material.normal_texture = import_texture(normal_texture);
+    } else {
+      ray_tracer_material.normal_texture = nullptr;
+    }
+    if (const auto metallic_roughness_texture =
+            material->GetTexture(&GltfShadeMaterial::pbr_metallic_roughness_texture);
+        metallic_roughness_texture && metallic_roughness_texture->GetVkImage() != VK_NULL_HANDLE) {
+      ray_tracer_material.roughness_texture = import_texture(metallic_roughness_texture);
+      ray_tracer_material.metallic_texture = ray_tracer_material.roughness_texture;
+    } else {
+      ray_tracer_material.roughness_texture = nullptr;
+      ray_tracer_material.metallic_texture = nullptr;
+    }
+
+    changed = true;
+  }
+
+  return changed;
+}
+
 void RayTracerLayer::UpdateMeshesStorage(const std::shared_ptr<Scene>& scene,
                                          std::unordered_map<uint64_t, RayTracedMaterial>& material_storage,
                                          std::unordered_map<uint64_t, RayTracedGeometry>& geometry_storage,
                                          std::unordered_map<uint64_t, RayTracedInstance>& instance_storage,
                                          bool& rebuild_instances, bool& update_shader_binding_table) const {
+  // A material owns its CUDA image after this scene update. Multiple plant materials
+  // can use the same atlas, so reuse the import while traversing this scene.
+  std::unordered_map<const Texture2D*, std::shared_ptr<CudaImage>> imported_textures;
+  auto import_texture = [&](const std::shared_ptr<Texture2D>& texture) {
+    auto [it, inserted] = imported_textures.try_emplace(texture.get());
+    if (inserted)
+      it->second = CudaModule::ImportTexture2D(texture);
+    return it->second;
+  };
+  auto sync_material = [&](RayTracedMaterial& destination, const std::shared_ptr<Material>& source) {
+    return SyncMaterial(destination, source, import_texture);
+  };
+
   for (auto& i : instance_storage)
     i.second.remove_flag = true;
   for (auto& i : geometry_storage)
@@ -266,7 +351,7 @@ void RayTracerLayer::UpdateMeshesStorage(const std::shared_ptr<Scene>& scene,
         ray_traced_geometry.geometry_type = PrimitiveType::CubicBSpline;
         ray_traced_geometry.handle = geometry_handle;
       }
-      if (CheckMaterial(ray_traced_material, material))
+      if (sync_material(ray_traced_material, material))
         need_instance_update = true;
       if (need_instance_update) {
         ray_traced_instance.entity_handle = entity_handle;
@@ -346,7 +431,7 @@ void RayTracerLayer::UpdateMeshesStorage(const std::shared_ptr<Scene>& scene,
             cutout_key = surface->GetHandle();
             auto& cutout = material_storage[cutout_key];
             cutout.remove_flag = false;
-            if (CheckMaterial(cutout, surface))
+            if (sync_material(cutout, surface))
               update_shader_binding_table = true;
           }
         }
@@ -367,7 +452,7 @@ void RayTracerLayer::UpdateMeshesStorage(const std::shared_ptr<Scene>& scene,
         continue;
       auto& material = material_storage[surface->GetHandle()];
       material.remove_flag = false;
-      if (CheckMaterial(material, surface))
+      if (sync_material(material, surface))
         update_shader_binding_table = true;
       collect_mesh(entity, *renderer, mesh, surface->GetHandle(), 0);
     }
@@ -422,7 +507,7 @@ void RayTracerLayer::UpdateMeshesStorage(const std::shared_ptr<Scene>& scene,
         ray_traced_instance.data_version = skinned_mesh_renderer->bone_matrices->GetVersion();
         ray_traced_geometry.handle = geometry_handle;
       }
-      if (CheckMaterial(ray_traced_material, material))
+      if (sync_material(ray_traced_material, material))
         need_instance_update = true;
       if (need_instance_update) {
         ray_traced_instance.entity_handle = entity_handle;
@@ -485,7 +570,7 @@ void RayTracerLayer::UpdateMeshesStorage(const std::shared_ptr<Scene>& scene,
         ray_traced_geometry.handle = geometry_handle;
         ray_traced_instance.data_version = particle_info_list->GetVersion();
       }
-      if (CheckMaterial(ray_traced_material, material))
+      if (sync_material(ray_traced_material, material))
         need_instance_update = true;
       if (need_instance_update) {
         ray_traced_instance.entity_handle = entity_handle;
@@ -942,73 +1027,7 @@ void RayTracerLayer::RayCameraWindow() {
 }
 
 bool RayTracerLayer::CheckMaterial(RayTracedMaterial& ray_tracer_material, const std::shared_ptr<Material>& material) {
-  bool changed = false;
-  if (ray_tracer_material.material_type == MaterialType::Default && material->vertex_color_only) {
-    changed = true;
-    ray_tracer_material.material_type = MaterialType::VertexColor;
-  } else if (ray_tracer_material.material_type == MaterialType::VertexColor && !material->vertex_color_only) {
-    changed = true;
-    ray_tracer_material.material_type = MaterialType::Default;
-  }
-
-  if (changed || ray_tracer_material.version != material->GetVersion()) {
-    ray_tracer_material.handle = material->GetHandle();
-    ray_tracer_material.version = material->GetVersion();
-    const auto& source = material->material_data.shade_material;
-    auto& destination = ray_tracer_material.material_properties;
-    destination.albedo_color = glm::vec3(source.pbr_base_color_factor);
-    destination.metallic = source.pbr_metallic_factor;
-    destination.roughness = source.pbr_roughness_factor;
-#if MAT_EXT_SPECULAR
-    destination.specular = source.specular_factor;
-    destination.specular_tint =
-        1.0f - std::min(source.specular_color_factor.x,
-                        std::min(source.specular_color_factor.y, source.specular_color_factor.z));
-#endif
-#if MAT_EXT_CLEARCOAT
-    destination.clear_coat = source.clearcoat_factor;
-    destination.clear_coat_roughness = source.clearcoat_roughness;
-#endif
-#if MAT_EXT_IOR
-    destination.ior = source.ior;
-#endif
-#if MAT_EXT_TRANSMISSION
-    destination.transmission = source.transmission_factor;
-#endif
-#if MAT_EXT_SHEEN
-    destination.sheen =
-        std::max(source.sheen_color_factor.x, std::max(source.sheen_color_factor.y, source.sheen_color_factor.z));
-    destination.sheen_tint = source.sheen_roughness_factor;
-#endif
-    destination.emission =
-        std::max(source.emissive_factor.x, std::max(source.emissive_factor.y, source.emissive_factor.z));
-
-    if (const auto albedo_texture = material->GetTexture(&GltfShadeMaterial::pbr_base_color_texture);
-        albedo_texture && albedo_texture->GetVkImage() != VK_NULL_HANDLE) {
-      ray_tracer_material.albedo_texture = CudaModule::ImportTexture2D(albedo_texture);
-    } else {
-      ray_tracer_material.albedo_texture = nullptr;
-    }
-    if (const auto normal_texture = material->GetTexture(&GltfShadeMaterial::normal_texture);
-        normal_texture && normal_texture->GetVkImage() != VK_NULL_HANDLE) {
-      ray_tracer_material.normal_texture = CudaModule::ImportTexture2D(normal_texture);
-    } else {
-      ray_tracer_material.normal_texture = nullptr;
-    }
-    if (const auto metallic_roughness_texture =
-            material->GetTexture(&GltfShadeMaterial::pbr_metallic_roughness_texture);
-        metallic_roughness_texture && metallic_roughness_texture->GetVkImage() != VK_NULL_HANDLE) {
-      ray_tracer_material.roughness_texture = CudaModule::ImportTexture2D(metallic_roughness_texture);
-      ray_tracer_material.metallic_texture = ray_tracer_material.roughness_texture;
-    } else {
-      ray_tracer_material.roughness_texture = nullptr;
-      ray_tracer_material.metallic_texture = nullptr;
-    }
-
-    changed = true;
-  }
-
-  return changed;
+  return SyncMaterial(ray_tracer_material, material, CudaModule::ImportTexture2D);
 }
 
 glm::ivec2 RayTracerLayer::GetSceneCameraResolution() const {

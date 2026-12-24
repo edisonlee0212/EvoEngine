@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 import time
 
-from run_tau_diurnal import DATA, PROBES, ROOT, SCENE, GENOTYPES, check_probe_positions, summarize
+from run_tau_diurnal import DATA, PROBES, ROOT, SCENE, ARCHIVED_GENOTYPES, check_probe_positions, summarize
 from fit_tau_parbar_supports import supported_bar_reference
 from tau_probe_processing import legacy_illumination_scalar
 
@@ -58,7 +58,7 @@ def main():
     start = time.monotonic()
     try:
         assert evo.RunLSystemSorghumProject(str(project), str(runtime/'Packages'), SCENE)
-        assert evo.ConfigureSorghumLsPlantingGrid(GENOTYPES,12,.3,1.,0.,4.) == 204
+        assert evo.ConfigureSorghumLsPlantingGrid(ARCHIVED_GENOTYPES,12,.3,1.,0.,4.) == 204
         assert evo.InstantiateSorghumLsPlantsFromPlantingMarkers() == 204
         assert evo.EnsureIlluminationSoilContext() and evo.ValidateIlluminationContext()
         assert evo.ConformSorghumLsPlantsToGroundMesh() == 204
